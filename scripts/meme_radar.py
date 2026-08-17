@@ -160,6 +160,114 @@ def norm_keyword(s):
     return s
 
 
+
+# ---------- 反常度评分(hot) ----------
+import os
+# 常规新闻黑词:命中即降权(同时命中梗化信号时罚分减半)
+NEWS_BLACKLIST = [
+    "回应", "外交部", "中方", "使馆", "联合国", "会谈", "访问", "召见", "交涉", "抗议", "制裁", "关税", "军演", "冲突", "战争", "局势",
+    "地震", "台风", "暴雨", "洪水", "山火", "事故", "伤亡", "遇难", "失联", "爆炸", "火灾", "坍塌", "车祸", "坠毁", "灾难", "救援", "灾情",
+    "A股", "股价", "涨停", "跌停", "股指", "基金", "央行", "利率", "通胀", "房价", "楼市", "金价", "油价", "税收", "经济", "投资", "铁路", "固定资产", "GDP",
+    "大学", "高校", "清华", "北大", "招生", "录取", "高考", "考研", "宿舍", "导师", "论文", "毕业", "军训", "校园", "学生",
+    "比赛", "大赛", "决赛", "夺冠", "冠军", "出局", "惜败", "联赛", "奥运", "亚运", "世界杯", "男篮", "女排", "国足", "热身",
+    "警方", "逮捕", "拘留", "判刑", "判决", "法院", "起诉", "立案", "诈骗", "犯罪", "猥亵", "被捕", "嫌犯", "查获",
+    "医院", "医生", "患者", "疫苗", "疫情", "病例", "卫健委", "卫生",
+    "核聚变", "航天", "卫星", "发射", "火箭", "载人", "探月", "首飞",
+]
+# 传播/梗化词(语言信号来源, 上限 4)
+MEME_WORDS = [
+    "爆火", "爆红", "火爆", "疯", "离谱", "抽象", "绷不住", "笑死", "笑麻", "整活", "破防", "上头", "刷屏", "全网",
+    "突然", "竟然", "居然", "凭空", "莫名", "魔幻", "荒诞", "逆天", "炸裂", "翻车", "塌房", "顶流", "出圈",
+    "神操作", "骚操作", "迷之", "惊现", "天价", "贵到", "太抽象", "典中典", "生草", "梗", "段子", "搞笑", "魔性", "乐子",
+]
+SLANG_WORDS = ["哈哈哈", "笑死", "绝了", "无语", "难绷", "绷", "乐了", "yyds", "啊啊啊", "笑不活了", "神金", "大脑宕机"]
+LOWBARRIER_WORDS = [
+    "驴", "狗", "猫", "猪", "鸡", "鸭", "鹅", "鱼", "龟", "鼠", "牛", "羊", "猴", "蛙", "虫", "虾", "蟹", "蜗牛", "蛇", "蜥蜴",
+    "大爷", "大妈", "小孩", "娃", "崽", "宝妈", "老人", "小伙", "姑娘", "网友", "老公", "老婆", "叔叔", "阿姨",
+    "泡面", "螺蛳粉", "奶茶", "烧烤", "汉堡", "包子", "饺子", "煎饼", "榴莲", "香菜",
+]
+QUESTION_MARKERS = ["?", "？", "为什么", "怎么回事", "到底", "还能", "咋", "凭什么", "真的吗", "还能这样"]
+
+
+def hot_signal(text):
+    """语言信号: 返回 (meme 0-4, penalty 0|2|4, reason 列表)。"""
+    reasons = []
+    meme = 0
+    for w in MEME_WORDS:
+        if w in text:
+            meme += 1
+            if meme <= 3:
+                reasons.append("梗化词:" + w)
+    if meme > 3:
+        meme = 3
+    for w in SLANG_WORDS:
+        if w in text:
+            meme += 1
+            reasons.append("口语梗:" + w)
+            break
+    low_seen = []
+    for w in LOWBARRIER_WORDS:
+        if w in text and w not in low_seen:
+            low_seen.append(w)
+            meme += 1
+            reasons.append("低门槛:" + w)
+            if len(low_seen) >= 2:
+                break
+    for m in QUESTION_MARKERS:
+        if m in text:
+            meme += 1
+            reasons.append("悬念:" + m)
+            break
+    meme = min(meme, 4)
+    black_hits = [w for w in NEWS_BLACKLIST if w in text]
+    penalty = 0
+    if black_hits:
+        penalty = 2 if meme > 0 else 4
+        reasons.append("常规新闻罚%d(%s)" % (penalty, black_hits[0]))
+    return meme, penalty, reasons
+
+
+def load_state(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def save_state(path, ts_iso, items):
+    payload = {"ts": ts_iso, "items": {}}
+    for i, r in enumerate(items):
+        payload["items"][norm_keyword(r["keyword"])] = {"rank": i + 1, "heat": r.get("heat_total") or 0}
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def rank_signal(key, rank, heat, state):
+    """榜单动力学: 与上次快照对比, 返回 (分值 0-3, 理由列表)。无历史返回 (0, 首次提示)。"""
+    if state is None:
+        return 0, ["首次运行: 榜单信号未生效"]
+    old = (state.get("items") or {}).get(key)
+    if old is None:
+        return 3, ["新进榜"]
+    sig = []
+    pts = 0
+    old_rank = old.get("rank")
+    old_heat = old.get("heat") or 0
+    if old_rank and rank and old_rank > rank:
+        up = old_rank - rank
+        pts += 2 if up >= 3 else 1
+        sig.append("排名↑%d" % up)
+    if old_heat > 0 and heat >= old_heat * 1.8:
+        pts += 2
+        sig.append("热度+%d%%" % int((heat / old_heat - 1) * 100))
+    elif old_heat > 0 and heat >= old_heat * 1.3:
+        pts += 1
+        sig.append("热度+%d%%" % int((heat / old_heat - 1) * 100))
+    return min(pts, 3), sig
+
 def merge_hot(sources):
     merged = {}
     order = []
@@ -201,29 +309,66 @@ def cmd_hot(args):
             failed.append("%s: %s" % (label, err))
         elif items:
             sources.append({"name": label, "items": items})
-    merged = merge_hot(sources)[: args.top]
+    merged = merge_hot(sources)
+    state_enabled = bool(args.state) and args.state.lower() != "none"
+    state = load_state(args.state) if state_enabled else None
+    has_state = state is not None
+    rank_of = {norm_keyword(r["keyword"]): i + 1 for i, r in enumerate(merged)}
+    for r in merged:
+        k = norm_keyword(r["keyword"])
+        meme, penalty, sig_lang = hot_signal(r["keyword"])
+        sig_pts, sig_rank = rank_signal(k, rank_of[k], r.get("heat_total") or 0, state)
+        anomaly = max(0, min(10, sig_pts + meme - penalty))
+        r["rank"] = rank_of[k]
+        r["rank_signal"] = sig_pts
+        r["meme_signal"] = meme
+        r["penalty"] = penalty
+        r["anomaly"] = anomaly
+        r["anomaly_reasons"] = sig_rank + sig_lang
+    threshold = 2 if not has_state else args.min_anomaly
+    top_anomaly = [r for r in merged if r["anomaly"] >= threshold]
+    top_anomaly.sort(key=lambda r: (-r["anomaly"], -r["heat_total"]))
+    merged.sort(key=lambda r: (-len(r["sources"]), -(r["heat_total"] or 0)))
     result = {
         "mode": "hot",
         "scanned_at_utc": stamp(start),
         "scanned_at_cn": stamp(cn_now()),
         "sources_ok": [s["name"] for s in sources],
         "sources_failed": failed,
-        "top": len(merged),
+        "state_new": state is None,
+        "anomaly_threshold": threshold,
+        "anomaly_min": args.min_anomaly,
+        "total": len(merged),
+        "anomaly_top": top_anomaly,
         "items": merged,
     }
+    if args.out:
+        save_json(args.out, "meme-radar-hot", result)
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=1))
         return
     print("## 热搜快照 (抓取时间 UTC %s / 北京 %s)" % (result["scanned_at_utc"], result["scanned_at_cn"]))
     if failed:
         print("部分源不可用: " + "; ".join(failed))
+    if not has_state:
+        print("首跑: 榜单动力学(新进榜/飙升)未生效, 已按语言信号初筛; 下次运行自动对比。")
+    print("反常度阈值: %d (公式: 榜单0-3 + 语言0-4 - 常规新闻罚0/2/4)" % threshold)
     if not merged:
         print("未取得任何热搜词。")
         return
-    for i, it in enumerate(merged, 1):
-        print("%d. %s  [来源: %s; 热度合计 %s]" % (i, it["keyword"], "+".join(it["sources"]), it["heat_total"]))
-    if args.out:
-        print("已存档: " + save_json(args.out, "meme-radar-hot", result))
+    if top_anomaly:
+        print("\n== 反常热点 top %d ==" % len(top_anomaly))
+        for i, r in enumerate(top_anomaly[: args.top], 1):
+            print("%d. %s [反常度 %d] 来源:%s (原因: %s)" % (
+                i, r["keyword"], r["anomaly"], "+".join(r["sources"]), "; ".join(r["anomaly_reasons"]) or "-"))
+    else:
+        print("\n本批无反常度 ≥ %d 的话题(以常规新闻为主)。可用 --min-anomaly 0 查看全量, 或直接口述话题。" % threshold)
+    print("\n== 全量快照(括号内为反常度) ==")
+    for i, r in enumerate(merged[: args.top], 1):
+        print("%d. %s [%d] (%s)" % (i, r["keyword"], r["anomaly"], "+".join(r["sources"])))
+    if state_enabled:
+        save_state(args.state, stamp(start), merged)
+        print("\n榜单状态已保存: %s" % args.state)
 
 
 # ---------- scan: DexScreener 检索 ----------
@@ -474,9 +619,11 @@ def save_json(out_dir, prefix, result):
 def build_parser():
     p = argparse.ArgumentParser(prog="meme_radar.py", description="meme 币侦察: 热搜 + DexScreener")
     sub = p.add_subparsers(dest="cmd", required=True)
-    h = sub.add_parser("hot", help="聚合头条/哔哩/百度热搜")
+    h = sub.add_parser("hot", help="聚合头条/哔哩/百度热搜, 输出反常度评分")
     h.add_argument("--top", type=int, default=15, help="输出条数(默认 15)")
     h.add_argument("--sources", default="toutiao,bilibili,baidu", help="逗号分隔源: toutiao,bilibili,baidu")
+    h.add_argument("--state", default=".meme-radar-hot-state.json", help="榜单快照状态文件(默认 .meme-radar-hot-state.json; 传 none 关闭对比)")
+    h.add_argument("--min-anomaly", type=int, default=4, help="反常度阈值(默认 4; 首次运行自动降为 2)")
     h.add_argument("--out", default=None, help="JSON 存档目录")
     h.add_argument("--json", action="store_true", help="stdout 输出 JSON")
     h.set_defaults(func=cmd_hot)
