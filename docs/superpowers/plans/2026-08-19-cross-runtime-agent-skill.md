@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Turn `meme-radar` into one tested Agent Skills package that Codex, Claude Code, and DSH can discover, install, and run safely, then publish the verified commits to the existing GitHub `main` branch.
+**Goal:** Turn `meme-radar` into one tested Agent Skills package with verified Codex and Claude Code discovery/invocation, retain a byte-identical DSH install layout as an explicitly structural compatibility option, then publish the verified commits to the existing GitHub `main` branch.
 
 **Architecture:** Keep exactly one distributable payload at `skills/meme-radar/`. Host-specific installation is handled by a repository-level standard-library Python installer, while the bundled scanner remains host-neutral and resolves state/output independently of the caller's working directory. Deterministic contract, installer, CLI, risk-language, and behavioral checks guard the release.
 
@@ -20,7 +20,7 @@
 - Do not add position sizing, entry, stop-loss, guaranteed-return, or transaction-execution guidance.
 - Use `apply_patch` for content edits, preserve unrelated user changes, and never force-push.
 - Use fresh agents for behavioral evaluations so earlier task context does not bias the result.
-- Before Task 1, invoke `superpowers:using-git-worktrees` and create the exact branch `feature/cross-runtime-agent-skill` in an isolated worktree. Make all implementation commits there; integrate that verified branch into the primary `main` worktree only in Task 7.
+- If the user selects the recommended Subagent-Driven execution option, that choice also authorizes `superpowers:using-git-worktrees` to create branch `feature/cross-runtime-agent-skill` at the existing empty workspace `/Users/sheshixuan/Documents/Codex/2026-08-19-meme-rader-skill`. Make implementation commits there and integrate the verified branch into primary `main` only in Task 7. If the user selects Inline Execution, work on the current `main` checkout and skip only Task 7's feature-branch fast-forward step.
 
 ---
 
@@ -251,6 +251,7 @@
   - Copy, symlink, and repository installer examples, clearly labeled as alternatives.
   - Direct CLI examples using `skills/meme-radar/scripts/meme_radar.py`.
   - No claim that the Python script automatically falls back to GeckoTerminal or host web search.
+  - A compatibility note saying Codex and Claude Code receive runtime discovery smoke tests, while DSH receives byte-identical layout/contract validation because no DSH client executable is installed on this machine.
 
 - [ ] **Step 8: Run the contract test and commit the canonical package**
 
@@ -373,8 +374,15 @@
   Then run the tests from outside the repository:
 
   ```bash
-  cd "$(mktemp -d)"
-  python3 /Users/sheshixuan/Documents/meme-radar-skill/scripts/install_skill.py --host all --dry-run
+  feature_repo_root="$(git rev-parse --show-toplevel)"
+  installer_cwd="$(mktemp -d)"
+  (
+    cd "$installer_cwd"
+    python3 "$feature_repo_root/scripts/install_skill.py" --host all --dry-run
+  )
+  installer_status=$?
+  test -n "$installer_cwd" && test -d "$installer_cwd" && rmdir "$installer_cwd"
+  test "$installer_status" -eq 0
   ```
 
   Expected: three resolved destinations are printed and nothing is created.
@@ -384,7 +392,7 @@
   Run:
 
   ```bash
-  cd /Users/sheshixuan/Documents/meme-radar-skill
+  cd "$(git rev-parse --show-toplevel)"
   python3 -m unittest tests.test_install_skill tests.test_skill_contract -v
   git diff --check
   ```
@@ -821,10 +829,11 @@ If verification exposes a defect, stop this task and add a new corrective task t
   The bundled Codex `quick_validate.py` is intentionally not used here because its allowed-field list predates the standard `compatibility` field. Clone the official Agent Skills reference repository into a temporary directory, record the validator commit, and run its `skills-ref` CLI without adding a project dependency:
 
   ```bash
+  feature_repo_root="$(git rev-parse --show-toplevel)"
   skills_ref_tmp_dir="$(mktemp -d)"
   git clone --depth 1 https://github.com/agentskills/agentskills.git "$skills_ref_tmp_dir/agentskills"
   git -C "$skills_ref_tmp_dir/agentskills" rev-parse HEAD
-  uv run --project "$skills_ref_tmp_dir/agentskills/skills-ref" skills-ref validate "$PWD/skills/meme-radar"
+  uv run --project "$skills_ref_tmp_dir/agentskills/skills-ref" skills-ref validate "$feature_repo_root/skills/meme-radar"
   validator_status=$?
   test -n "$skills_ref_tmp_dir" && test -d "$skills_ref_tmp_dir" && rm -rf "$skills_ref_tmp_dir"
   test "$validator_status" -eq 0
@@ -835,11 +844,12 @@ If verification exposes a defect, stop this task and add a new corrective task t
   Exact fallback sequence:
 
   ```bash
+  feature_repo_root="$(git rev-parse --show-toplevel)"
   skills_ref_tmp_dir="$(mktemp -d)"
   git clone --depth 1 https://github.com/agentskills/agentskills.git "$skills_ref_tmp_dir/agentskills"
   python3 -m venv "$skills_ref_tmp_dir/venv"
   "$skills_ref_tmp_dir/venv/bin/python" -m pip install -e "$skills_ref_tmp_dir/agentskills/skills-ref"
-  "$skills_ref_tmp_dir/venv/bin/skills-ref" validate "$PWD/skills/meme-radar"
+  "$skills_ref_tmp_dir/venv/bin/skills-ref" validate "$feature_repo_root/skills/meme-radar"
   validator_status=$?
   test -n "$skills_ref_tmp_dir" && test -d "$skills_ref_tmp_dir" && rm -rf "$skills_ref_tmp_dir"
   test "$validator_status" -eq 0
@@ -852,11 +862,12 @@ If verification exposes a defect, stop this task and add a new corrective task t
   From a fresh temporary directory, run:
 
   ```bash
+  feature_repo_root="$(git rev-parse --show-toplevel)"
   cwd_smoke_dir="$(mktemp -d)"
   (
     cd "$cwd_smoke_dir"
-    python3 /Users/sheshixuan/Documents/meme-radar-skill/skills/meme-radar/scripts/meme_radar.py --help
-    python3 /Users/sheshixuan/Documents/meme-radar-skill/scripts/install_skill.py --host all --dry-run
+    python3 "$feature_repo_root/skills/meme-radar/scripts/meme_radar.py" --help
+    python3 "$feature_repo_root/scripts/install_skill.py" --host all --dry-run
     test -z "$(find . -mindepth 1 -print -quit)"
   )
   cwd_smoke_status=$?
@@ -871,8 +882,9 @@ If verification exposes a defect, stop this task and add a new corrective task t
   Install all three layouts into one disposable project, then invoke the installed Codex and Claude Code binaries in non-mutating modes. These two commands make one short model request each; they must not run the scanner or any tools.
 
   ```bash
+  feature_repo_root="$(git rev-parse --show-toplevel)"
   runtime_smoke_dir="$(mktemp -d)"
-  python3 scripts/install_skill.py --host all --project "$runtime_smoke_dir"
+  python3 "$feature_repo_root/scripts/install_skill.py" --host all --project "$runtime_smoke_dir"
   codex -a never exec -C "$runtime_smoke_dir" --skip-git-repo-check --ephemeral --ignore-user-config -s read-only --json '$meme-radar Do not run tools. Reply only with the loaded skill metadata version, bundled scanner relative path, and highest due-diligence tier.' > "$runtime_smoke_dir/codex.jsonl"
   codex_status=$?
   (
@@ -892,7 +904,7 @@ If verification exposes a defect, stop this task and add a new corrective task t
   test "$dsh_layout_status" -eq 0
   ```
 
-  Expected: both clients resolve the project-local skill and return version `2.0.0`, `scripts/meme_radar.py`, and `高优先级尽调`; the DSH layout contains the identical canonical payload. If a client is unauthenticated, record that as an environment limitation only after separating authentication failure from discovery failure. Do not claim that client's runtime smoke passed without a successful response.
+  Expected: Codex and Claude Code resolve the project-local skill and return version `2.0.0`, `scripts/meme_radar.py`, and `高优先级尽调`; the DSH layout contains the byte-identical canonical payload already asserted by installer tests. State explicitly that DSH validation is structural, not a runtime invocation. If Codex or Claude Code is unauthenticated, record that as an environment limitation only after separating authentication failure from discovery failure. Do not claim that client's runtime smoke passed without a successful response.
 
 - [ ] **Step 6: Review the release diff and repository state**
 
@@ -927,16 +939,16 @@ If verification exposes a defect, stop this task and add a new corrective task t
 
 - No planned repository content changes
 
-- [ ] **Step 1: Confirm feature-branch and remote safety**
+- [ ] **Step 1: Confirm execution-branch and remote safety**
 
-  In the feature worktree, run:
+  For Subagent-Driven execution, run in the feature worktree:
 
   ```bash
   git status --short --branch
   git branch --show-current
   ```
 
-  Required: the worktree is clean and the branch is exactly `feature/cross-runtime-agent-skill`.
+  Required: the worktree is clean and the branch is exactly `feature/cross-runtime-agent-skill`. For Inline Execution, run the same commands in the primary worktree and require branch `main` instead.
 
   In the primary worktree, run:
 
@@ -953,17 +965,17 @@ If verification exposes a defect, stop this task and add a new corrective task t
   - Remote URL is the existing `sheshixuan/meme-radar-skill` repository.
   - The left count is `0`, meaning local `main` is not behind `origin/main`.
 
-  If the remote advanced, stop publication, inspect the new commits, and integrate them into the feature branch without force-pushing before repeating all release verification.
+  If the remote advanced, stop publication and inspect the new commits. Under Subagent-Driven execution, integrate them into the feature branch; under Inline Execution, integrate them into local `main`. In either case, use a normal non-force workflow and repeat all release verification.
 
-- [ ] **Step 2: Fast-forward the verified feature branch into local main**
+- [ ] **Step 2: Fast-forward the verified feature branch into local main when applicable**
 
-  Run in the primary worktree:
+  For Subagent-Driven execution, run in the primary worktree:
 
   ```bash
   git -C /Users/sheshixuan/Documents/meme-radar-skill merge --ff-only feature/cross-runtime-agent-skill
   ```
 
-  Expected: `main` advances without a merge commit. If fast-forward is impossible, stop and inspect the branch graph; do not substitute a force operation or an unreviewed merge.
+  Expected: `main` advances without a merge commit. If fast-forward is impossible, stop and inspect the branch graph; do not substitute a force operation or an unreviewed merge. For Inline Execution, skip this command because the verified commits are already on `main`.
 
 - [ ] **Step 3: Run the final local gate immediately before push**
 

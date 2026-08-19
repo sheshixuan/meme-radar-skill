@@ -2,13 +2,13 @@
 
 ## Summary
 
-Convert `meme-radar` from a DeepSeek Harness-specific repository into one canonical Agent Skills package that works with Codex, Claude Code, and DSH. The repository will keep a single `SKILL.md` and a single Python implementation, add safe installation tooling and deterministic tests, and publish the verified changes to the existing GitHub `main` branch.
+Convert `meme-radar` from a DeepSeek Harness-specific repository into one canonical Agent Skills package with verified Codex and Claude Code compatibility while retaining the existing DSH install layout as a structurally tested backward-compatibility option. The repository will keep a single `SKILL.md` and a single Python implementation, add safe installation tooling and deterministic tests, and publish the verified changes to the existing GitHub `main` branch.
 
 ## Goals
 
 - Conform the distributable skill to the Agent Skills open specification.
 - Support Codex and Claude Code discovery and invocation without maintaining host-specific copies.
-- Preserve DSH installation as a backward-compatible option.
+- Preserve DSH installation as a backward-compatible filesystem option without claiming a runtime smoke test when no DSH client executable is available.
 - Resolve bundled resources independently of the caller's current working directory.
 - Keep generated state and reports out of unrelated user projects unless the user explicitly chooses an output path.
 - Make network failures distinguishable from valid zero-result searches.
@@ -162,6 +162,7 @@ Reports will not prescribe position size, entry price, or stop-loss levels. They
 - Exercise every host and scope against temporary directories.
 - Verify copy, symlink, dry-run, and refusal to overwrite.
 - Verify only the canonical payload is installed.
+- Verify Codex, Claude Code, and DSH destinations receive byte-identical payloads. Actual runtime invocation is required for installed Codex and Claude Code clients; DSH is reported as structural-only when its client is unavailable.
 
 ### Behavioral evaluations
 
