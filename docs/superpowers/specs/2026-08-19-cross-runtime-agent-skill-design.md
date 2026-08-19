@@ -83,7 +83,7 @@ meme-radar-skill/
 The shared frontmatter will use only portable Agent Skills fields:
 
 - `name: meme-radar`
-- A concise third-person `description` containing activation cases and boundaries.
+- A concise, trigger-focused `description` beginning with `Use when` and containing activation cases and boundaries.
 - `license: MIT`
 - `compatibility` declaring Python 3.9+ and outbound HTTPS requirements.
 - Optional string-valued `metadata` for author and version.
@@ -115,7 +115,7 @@ Destinations are:
 | Claude Code | `~/.claude/skills/meme-radar` | `<project>/.claude/skills/meme-radar` |
 | DSH | `~/.dsh/skills/meme-radar` | `<project>/.dsh/skills/meme-radar` |
 
-The installer will never overwrite an existing destination. It will explain the conflict and stop, leaving replacement or removal to an explicit user action. Copy installation will stage into a temporary sibling directory and rename only after success. Tests will use temporary homes and projects; this task will not run the installer against real user locations.
+The installer will never overwrite an existing destination. It will explain the conflict and stop, leaving replacement or removal to an explicit user action. Copy installation will use `copytree` with destination creation as the atomic no-clobber claim and will remove only a partial destination created by that same failed attempt; this prioritizes portable no-overwrite behavior over a racy directory rename. Tests will use temporary homes and projects; this task will not run the installer against real user locations.
 
 ## CLI and State Behavior
 
@@ -128,6 +128,8 @@ The existing `hot` and `scan` commands remain the public interface.
 - `--json` controls presentation only; it does not skip explicitly requested state or report persistence.
 - A valid request with no matching token remains a successful result.
 - A total source outage exits nonzero and includes source-specific errors.
+- An empty or unrecognized source selection exits nonzero as an invalid request, and an HTTP-200 response with an invalid provider schema counts as a source failure rather than an empty success.
+- Human-readable outage output says the data source is unavailable and never rephrases the outage as “no trends” or “no token match.”
 - Network requests remain sequential and rate-limited.
 
 ## Risk Output
