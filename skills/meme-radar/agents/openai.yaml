@@ -1,0 +1,4 @@
+interface:
+  display_name: "Meme Radar"
+  short_description: "追踪中文热点并核验相关 meme 币的证据、来源与尽调风险分档"
+  default_prompt: "Use $meme-radar to investigate a social trend and report evidence-backed token matches and risks."
