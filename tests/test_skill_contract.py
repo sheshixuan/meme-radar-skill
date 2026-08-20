@@ -279,6 +279,20 @@ class SkillContractTests(unittest.TestCase):
             "Before any manual copy or symlink, confirm the destination is absent.",
             manual,
         )
+        self.assertIn(
+            "Manual copy relies on you enforcing that precondition",
+            manual,
+        )
+        self.assertIn(
+            "`cp -R` itself does not preflight the destination or provide "
+            "no-clobber behavior",
+            manual,
+        )
+        self.assertIn("may create a nested copy if the destination exists", manual)
+        self.assertNotIn(
+            "commands below intentionally do not merge with or replace",
+            manual,
+        )
 
         copy_block = manual.split("For a copied installation", 1)[1].split(
             "For local development", 1

@@ -35,7 +35,7 @@ repo_root=/absolute/path/to/meme-radar-skill
 project_root=/absolute/path/to/project
 ```
 
-Before any manual copy or symlink, confirm the destination is absent. The commands below intentionally do not merge with or replace an existing installation.
+Before any manual copy or symlink, confirm the destination is absent. Manual copy relies on you enforcing that precondition: `cp -R` itself does not preflight the destination or provide no-clobber behavior, and may create a nested copy if the destination exists.
 
 For a copied installation, use the pair matching your host and scope:
 
