@@ -204,6 +204,98 @@ class MemeRadarTests(unittest.TestCase):
         self.assertIn("风险分档", output)
         self.assertIn("尽调研究优先级", output)
 
+    def test_scan_human_output_prints_direct_market_link_for_each_displayed_candidate(self):
+        # Catches human rows omitting or mis-associating direct market evidence.
+        explicit = {
+            **BASIC_SCAN_PAIR,
+            "pairAddress": "explicit-pair",
+            "url": "https://dexscreener.com/bsc/explicit-pair",
+            "baseToken": {"address": "0xcat1", "name": "Cat One", "symbol": "CAT1"},
+        }
+        fallback = {
+            **BASIC_SCAN_PAIR,
+            "chainId": "solana",
+            "pairAddress": "fallback-pair",
+            "url": "",
+            "baseToken": {"address": "cat2", "name": "Cat Two", "symbol": "CAT2"},
+        }
+        with mock.patch.object(
+            MEME_RADAR, "http_json", return_value={"pairs": [explicit, fallback]}
+        ):
+            code, output = self.run_main(["scan", "--kw", "cat", "--delay", "0"])
+
+        self.assertEqual(0, code)
+        expected = {
+            "CAT1": "https://dexscreener.com/bsc/explicit-pair",
+            "CAT2": "https://dexscreener.com/solana/fallback-pair",
+        }
+        for symbol, link in expected.items():
+            row = next(line for line in output.splitlines() if symbol in line)
+            self.assertIn(link, row)
+            self.assertEqual(1, row.count("https://"))
+
+    def test_market_link_uses_valid_explicit_url_then_dexscreener_fallback(self):
+        # Catches invalid explicit URLs suppressing a resolvable, safely encoded fallback.
+        self.assertEqual(
+            "https://market.example/pair/123",
+            MEME_RADAR.market_link(
+                {
+                    "url": "https://market.example/pair/123",
+                    "chainId": "bsc",
+                    "pairAddress": "fallback",
+                }
+            ),
+        )
+        self.assertEqual(
+            "https://dexscreener.com/solana/pair%2Fwith%20space",
+            MEME_RADAR.market_link(
+                {
+                    "url": "not-a-valid-url",
+                    "chainId": "solana",
+                    "pairAddress": "pair/with space",
+                }
+            ),
+        )
+        self.assertEqual(
+            "",
+            MEME_RADAR.market_link({"url": "", "chainId": "", "pairAddress": ""}),
+        )
+
+    def test_scan_marks_unresolved_market_evidence_without_changing_json_result(self):
+        # Catches missing pair evidence being presented as complete or hidden from JSON.
+        unresolved = {
+            **BASIC_SCAN_PAIR,
+            "pairAddress": "",
+            "url": "",
+            "baseToken": {
+                "address": "0xmissing",
+                "name": "Cat Missing",
+                "symbol": "NOLINK",
+            },
+        }
+        with mock.patch.object(
+            MEME_RADAR, "http_json", return_value={"pairs": [unresolved]}
+        ):
+            code, output = self.run_main(["scan", "--kw", "cat", "--delay", "0"])
+        self.assertEqual(0, code)
+        warning = next(line for line in output.splitlines() if "证据不完整" in line)
+        self.assertIn("NOLINK", warning)
+        self.assertIn("bsc", warning)
+
+        with mock.patch.object(
+            MEME_RADAR, "http_json", return_value={"pairs": [unresolved]}
+        ):
+            code, output = self.run_main(
+                ["scan", "--kw", "cat", "--delay", "0", "--json"]
+            )
+        result = json.loads(output)
+        self.assertEqual(0, code)
+        self.assertEqual("ok", result["status"])
+        self.assertEqual(1, len(result["main"]))
+        self.assertEqual("观察", result["main"][0]["tier"])
+        self.assertEqual("", result["main"][0]["url"])
+        self.assertEqual("0xmissing", result["main"][0]["token"]["address"])
+
     def test_http_json_retries_429_then_succeeds(self):
         # Catches retryable HTTP errors being returned without the documented retry.
         retry = urllib.error.HTTPError("https://example.test", 429, "rate limited", {}, None)

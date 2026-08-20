@@ -593,6 +593,21 @@ def short_addr(a):
     return "%s…%s" % (a[:6], a[-4:]) if len(a) > 12 else a
 
 
+def market_link(record):
+    explicit = str(record.get("url") or "").strip()
+    parsed = urllib.parse.urlparse(explicit)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return explicit
+    chain = str(record.get("chainId") or "").strip()
+    pair = str(record.get("pairAddress") or "").strip()
+    if not chain or not pair:
+        return ""
+    return "https://dexscreener.com/%s/%s" % (
+        urllib.parse.quote(chain, safe=""),
+        urllib.parse.quote(pair, safe=""),
+    )
+
+
 def tier_rank(t):
     return 0 if t == "高优先级尽调" else 1 if t == "观察" else 2
 
@@ -720,18 +735,20 @@ def cmd_scan(args):
         return exit_code
     print()
     print("评分用于尽调研究优先级排序，不构成交易指引。")
-    print("| 关键词 | 代币(地址) | 链 | DEX | 价格$ | 市值 | 流动性 | 币龄 | 24h量 | 24h买/卖 | 匹配 | 分 | 红旗 | 风险分档 |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    print("| 关键词 | 代币(地址) | 链 | DEX | 价格$ | 市值 | 流动性 | 币龄 | 24h量 | 24h买/卖 | 匹配 | 分 | 红旗 | 风险分档 | 市场证据 |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for r in main:
         sym = r["token"]["symbol"] or "-"
         addr = short_addr(r["token"]["address"])
         token_cell = "%s (%s)" % (sym, addr)
         m = "精确" if r["match"] >= 3 else "部分"
         flag = "+".join(r["flags"]) if r["flags"] else "-"
-        print("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %d/%d | %s | %d | %s | %s |" % (
+        link = market_link(r)
+        evidence = link if link else "证据不完整(%s/%s)" % (sym, r["chainId"] or "-")
+        print("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %d/%d | %s | %d | %s | %s | %s |" % (
             r["role_kw"], token_cell, r["chainId"], r["dexId"] or "-",
             fmt_usd(r["priceUsd"]), fmt_usd(r["marketCap"]), fmt_usd(r["liquidityUsd"]), fmt_age(r["ageHours"]),
-            fmt_usd(r["volume24h"]), r["buys24h"], r["sells24h"], m, r["score"], flag, r["tier"]))
+            fmt_usd(r["volume24h"]), r["buys24h"], r["sells24h"], m, r["score"], flag, r["tier"], evidence))
     if args.out:
         print()
         print("已存档至: " + str(Path(args.out).expanduser()))
