@@ -1,3 +1,4 @@
+import json
 import re
 import subprocess
 import unittest
@@ -196,6 +197,142 @@ class SkillContractTests(unittest.TestCase):
             "DSH invocation: `meme-radar`",
         ):
             self.assertIn(expected, readme)
+
+    def test_demo_rows_use_snapshot_market_evidence_without_authenticity_claims(self):
+        # Catches historical same-name observations being shipped without their exact evidence links.
+        snapshots = sorted(
+            (ROOT / "examples" / "reports").glob(
+                "meme-radar-scan-20260817T*.json"
+            )
+        )
+        self.assertEqual(3, len(snapshots))
+
+        observations = {}
+        for path in snapshots:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            for candidate in payload["main"]:
+                address = candidate["token"]["address"]
+                short_address = (
+                    "%s…%s" % (address[:6], address[-4:])
+                    if len(address) > 12
+                    else address
+                )
+                key = (
+                    candidate["role_kw"],
+                    candidate["token"]["symbol"],
+                    short_address,
+                )
+                self.assertNotIn(key, observations, "ambiguous snapshot candidate")
+                observations[key] = candidate
+
+        report = (ROOT / "examples" / "reports" / "demo-report-20260817.md").read_text(
+            encoding="utf-8"
+        )
+        table = report.split("## 二、主表", 1)[1].split("## 三、尽调说明", 1)[0]
+        report_rows = []
+        for line in table.splitlines():
+            if not line.startswith("|"):
+                continue
+            cells = [cell.strip() for cell in line[1:-1].split("|")]
+            if not cells or cells[0] == "关键词" or all(
+                set(cell) <= {"-", ":"} for cell in cells
+            ):
+                continue
+            self.assertEqual(15, len(cells), line)
+            report_rows.append(cells)
+
+        self.assertEqual(9, len(report_rows))
+        for cells in report_rows:
+            token_match = re.fullmatch(r"(.+?)\s+\(([^()]*)\)", cells[1])
+            self.assertIsNotNone(token_match, cells[1])
+            token_label, short_address = token_match.groups()
+            key = (cells[0], token_label, short_address)
+            self.assertIn(key, observations, "report row has no preserved observation")
+            candidate = observations[key]
+            expected_evidence = candidate.get("url") or "证据不完整(%s/%s)" % (
+                candidate["token"]["symbol"],
+                candidate["chainId"],
+            )
+            self.assertEqual(expected_evidence, cells[-1])
+
+        self.assertNotIn("疑似正主", report)
+        self.assertNotIn("爆点→发币", report)
+        self.assertRegex(report, r"未核验到.*官方话题.*合约地址.*关联")
+        self.assertIn(
+            "examples/reports/meme-radar-scan-20260817T*.json",
+            report,
+        )
+        self.assertNotIn("JSON 存档: reports/meme-radar", report)
+
+    def test_readme_manual_install_uses_absolute_source_and_creates_every_parent(self):
+        # Catches copy/symlink examples depending on CWD or assuming destination parents exist.
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        manual = readme.split("Choose one manual installation", 1)[1].split(
+            "## Direct CLI", 1
+        )[0]
+        self.assertIn("repo_root=/absolute/path/to/meme-radar-skill", manual)
+        self.assertIn("project_root=/absolute/path/to/project", manual)
+        self.assertNotIn("$(pwd)", manual)
+        self.assertNotIn("$PWD", manual)
+        self.assertIn("after confirming the destination is absent", manual)
+
+        parents = (
+            "$HOME/.agents/skills",
+            "$HOME/.claude/skills",
+            "$HOME/.dsh/skills",
+            "$project_root/.agents/skills",
+            "$project_root/.claude/skills",
+            "$project_root/.dsh/skills",
+        )
+        for parent in parents:
+            with self.subTest(parent=parent):
+                mkdir = 'mkdir -p "%s"' % parent
+                copy = (
+                    'cp -R "$repo_root/skills/meme-radar" '
+                    '"%s/meme-radar"' % parent
+                )
+                symlink = (
+                    'ln -s "$repo_root/skills/meme-radar" '
+                    '"%s/meme-radar"' % parent
+                )
+                self.assertIn(mkdir, manual)
+                self.assertIn(copy, manual)
+                self.assertIn(symlink, manual)
+                self.assertLess(manual.index(mkdir), manual.index(copy))
+                self.assertLess(manual.index(mkdir), manual.index(symlink))
+
+        manual_commands = re.findall(r"^(?:cp -R|ln -s) .+$", manual, re.MULTILINE)
+        self.assertEqual(12, len(manual_commands))
+        for command in manual_commands:
+            self.assertRegex(
+                command,
+                r'^(?:cp -R|ln -s) "\$repo_root/skills/meme-radar" ',
+            )
+        installer_commands = re.findall(
+            r'^python3 .+scripts/install_skill\.py.+$', manual, re.MULTILINE
+        )
+        self.assertTrue(installer_commands)
+        for command in installer_commands:
+            self.assertTrue(command.startswith('python3 "$repo_root/scripts/install_skill.py"'))
+
+    def test_readme_explains_nontransactional_installer_recovery_boundary(self):
+        # Catches docs implying rollback safety that portable pathname ownership cannot provide.
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for required in (
+            "preflights known conflicts before any write",
+            "non-transactional after the first final destination claim",
+            "installed/preserved",
+            "partial-or-ownership-unknown/preserved",
+            "failed/not installed",
+            "not attempted",
+            "inspect every listed path before explicit removal",
+            "Automatic cleanup is intentionally disabled",
+            "ownership cannot be established atomically across supported platforms",
+            "trusted destination parents",
+            "concurrently renamed or replaced",
+            "hostile concurrent ancestor replacement",
+        ):
+            self.assertIn(required, readme)
 
     def test_repository_has_deterministic_ci_and_ignores_runtime_state(self):
         ignore_path = ROOT / ".gitignore"

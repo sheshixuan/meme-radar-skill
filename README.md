@@ -28,19 +28,72 @@ examples/reports/
 
 Choose one manual installation alternative for the destination appropriate to your host and scope:
 
-- Copy: `cp -R skills/meme-radar ~/.agents/skills/meme-radar`
-- Symlink for local development: `ln -s "$(pwd)/skills/meme-radar" ~/.agents/skills/meme-radar`
-- Repository installer (copy is the default):
+Set the repository root to the absolute path where you cloned this repository. Set a project root only when installing at project scope:
 
-  ```bash
-  python3 scripts/install_skill.py --host codex --dry-run
-  python3 scripts/install_skill.py --host claude --mode symlink --dry-run
-  python3 scripts/install_skill.py --host all --project "$PWD" --dry-run
-  ```
+```bash
+repo_root=/absolute/path/to/meme-radar-skill
+project_root=/absolute/path/to/project
+```
 
-  The installer resolves its bundled payload relative to its own file, so an absolute invocation such as `python3 /path/to/meme-radar-skill/scripts/install_skill.py --host all --dry-run` works from an unrelated current directory. Remove `--dry-run` only after reviewing the printed destinations; existing destinations, including broken symlinks, are never replaced.
+For a copied installation, use the pair matching your host and scope:
 
-The copy and symlink examples use the Codex user destination. Substitute one of the documented Claude Code or DSH destinations when installing for those hosts.
+```bash
+# Codex user
+mkdir -p "$HOME/.agents/skills"
+cp -R "$repo_root/skills/meme-radar" "$HOME/.agents/skills/meme-radar"
+# Claude Code user
+mkdir -p "$HOME/.claude/skills"
+cp -R "$repo_root/skills/meme-radar" "$HOME/.claude/skills/meme-radar"
+# DSH user
+mkdir -p "$HOME/.dsh/skills"
+cp -R "$repo_root/skills/meme-radar" "$HOME/.dsh/skills/meme-radar"
+# Codex project
+mkdir -p "$project_root/.agents/skills"
+cp -R "$repo_root/skills/meme-radar" "$project_root/.agents/skills/meme-radar"
+# Claude Code project
+mkdir -p "$project_root/.claude/skills"
+cp -R "$repo_root/skills/meme-radar" "$project_root/.claude/skills/meme-radar"
+# DSH project
+mkdir -p "$project_root/.dsh/skills"
+cp -R "$repo_root/skills/meme-radar" "$project_root/.dsh/skills/meme-radar"
+```
+
+For local development, after confirming the destination is absent, use the corresponding symlink alternative:
+
+```bash
+# Codex user
+mkdir -p "$HOME/.agents/skills"
+ln -s "$repo_root/skills/meme-radar" "$HOME/.agents/skills/meme-radar"
+# Claude Code user
+mkdir -p "$HOME/.claude/skills"
+ln -s "$repo_root/skills/meme-radar" "$HOME/.claude/skills/meme-radar"
+# DSH user
+mkdir -p "$HOME/.dsh/skills"
+ln -s "$repo_root/skills/meme-radar" "$HOME/.dsh/skills/meme-radar"
+# Codex project
+mkdir -p "$project_root/.agents/skills"
+ln -s "$repo_root/skills/meme-radar" "$project_root/.agents/skills/meme-radar"
+# Claude Code project
+mkdir -p "$project_root/.claude/skills"
+ln -s "$repo_root/skills/meme-radar" "$project_root/.claude/skills/meme-radar"
+# DSH project
+mkdir -p "$project_root/.dsh/skills"
+ln -s "$repo_root/skills/meme-radar" "$project_root/.dsh/skills/meme-radar"
+```
+
+The repository installer uses copy mode by default and can preview all destinations:
+
+```bash
+python3 "$repo_root/scripts/install_skill.py" --host codex --dry-run
+python3 "$repo_root/scripts/install_skill.py" --host claude --mode symlink --dry-run
+python3 "$repo_root/scripts/install_skill.py" --host all --project "$project_root" --dry-run
+```
+
+The installer resolves its bundled payload relative to its own file, so these commands work from an unrelated current directory. Remove `--dry-run` only after reviewing the printed destinations; existing destinations, including broken symlinks, are never replaced.
+
+`--host all` preflights known conflicts before any write, but installation is deliberately non-transactional after the first final destination claim. If a runtime failure occurs, the installer preserves earlier successful destinations and the current partial or ownership-unknown destination. Its stderr classifies exact paths as `installed/preserved`, `partial-or-ownership-unknown/preserved`, `failed/not installed`, or `not attempted`. Always inspect every listed path before explicit removal.
+
+Automatic cleanup is intentionally disabled because ownership cannot be established atomically across supported platforms. Copy mode assumes trusted destination parents and namespaces are not concurrently renamed or replaced during installation. Exclusive child creation prevents normal leaf overwrites, but it does not solve hostile concurrent ancestor replacement.
 
 ## Direct CLI use
 
