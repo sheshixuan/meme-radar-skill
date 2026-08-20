@@ -37,6 +37,10 @@ class JsonSerializationError(ValueError):
     """Raised when a result cannot be represented as strict JSON."""
 
 
+class TextEncodingError(ValueError):
+    """Raised when user text cannot be encoded for an external boundary."""
+
+
 def reconfigure_out():
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -494,30 +498,48 @@ def cmd_hot(args):
         print("请求无效: 未选择可识别的热搜源。")
         return exit_code
     if status == "source_unavailable":
-        print("数据源暂不可用: " + "; ".join(failed))
+        print(
+            "数据源暂不可用: "
+            + "; ".join(markdown_cell(value) for value in failed)
+        )
         return exit_code
     if failed:
-        print("部分源不可用: " + "; ".join(failed))
+        print(
+            "部分源不可用: "
+            + "; ".join(markdown_cell(value) for value in failed)
+        )
     if not has_state:
         print("首跑: 榜单动力学(新进榜/飙升)未生效, 已按语言信号初筛; 下次运行自动对比。")
     print("反常度阈值: %d (公式: 榜单0-3 + 语言0-4 - 常规新闻罚0/2/4)" % threshold)
     if not merged:
         print("未取得任何热搜词。")
         if state_saved:
-            print("\n榜单状态已保存: %s" % state_path)
+            print("\n榜单状态已保存: %s" % markdown_cell(state_path))
         return exit_code
     if top_anomaly:
         print("\n== 反常热点 top %d ==" % len(top_anomaly))
         for i, r in enumerate(top_anomaly[: args.top], 1):
             print("%d. %s [反常度 %d] 来源:%s (原因: %s)" % (
-                i, r["keyword"], r["anomaly"], "+".join(r["sources"]), "; ".join(r["anomaly_reasons"]) or "-"))
+                i,
+                markdown_cell(r["keyword"]),
+                r["anomaly"],
+                "+".join(markdown_cell(value) for value in r["sources"]),
+                "; ".join(
+                    markdown_cell(value) for value in r["anomaly_reasons"]
+                ) or "-",
+            ))
     else:
         print("\n本批无反常度 ≥ %d 的话题(以常规新闻为主)。可用 --min-anomaly 0 查看全量, 或直接口述话题。" % threshold)
     print("\n== 全量快照(括号内为反常度) ==")
     for i, r in enumerate(merged[: args.top], 1):
-        print("%d. %s [%d] (%s)" % (i, r["keyword"], r["anomaly"], "+".join(r["sources"])))
+        print("%d. %s [%d] (%s)" % (
+            i,
+            markdown_cell(r["keyword"]),
+            r["anomaly"],
+            "+".join(markdown_cell(value) for value in r["sources"]),
+        ))
     if state_saved:
-        print("\n榜单状态已保存: %s" % state_path)
+        print("\n榜单状态已保存: %s" % markdown_cell(state_path))
     return exit_code
 
 
@@ -791,6 +813,15 @@ def market_link(record):
     )
 
 
+def quote_query(value):
+    try:
+        return urllib.parse.quote_plus(value)
+    except UnicodeEncodeError as error:
+        raise TextEncodingError(
+            "Text encoding failed: query keyword is not valid UTF-8 text"
+        ) from error
+
+
 def tier_rank(t):
     return 0 if t == "高优先级尽调" else 1 if t == "观察" else 2
 
@@ -806,7 +837,7 @@ def cmd_scan(args):
     errs = []
     completed = []
     for kw in variants:
-        d = http_json(DEXSCREENER.format(q=urllib.parse.quote_plus(kw)), timeout=args.timeout)
+        d = http_json(DEXSCREENER.format(q=quote_query(kw)), timeout=args.timeout)
         if isinstance(d, dict) and d.get("_error"):
             errs.append("%s: %s" % (kw, d["_error"]))
             query_hits[kw] = 0
@@ -1026,7 +1057,7 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args) or 0)
-    except JsonSerializationError as error:
+    except (JsonSerializationError, TextEncodingError) as error:
         print(str(error), file=sys.stderr)
         return 2
 

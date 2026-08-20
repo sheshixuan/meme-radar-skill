@@ -1106,6 +1106,49 @@ class MemeRadarTests(unittest.TestCase):
             self.assertEqual(sentinel, report.read_bytes())
             self.assertEqual([], list(reports.glob(".*.tmp")))
 
+    def test_lone_surrogate_query_and_human_provider_text_are_controlled(self):
+        # Catches query URL encoding and human UTF-8 output escaping controlled boundaries.
+        surrogate = "\ud800"
+        with self.subTest(boundary="query keyword"), mock.patch.object(
+            MEME_RADAR, "http_json"
+        ) as http_call:
+            code, output, errors = self.run_main_with_stderr(
+                ["scan", "--kw", surrogate, "--delay", "0"]
+            )
+            self.assertEqual(2, code)
+            self.assertEqual("", output)
+            self.assertIn("text encoding failed", errors.lower())
+            self.assertNotIn("Traceback", errors)
+            http_call.assert_not_called()
+
+        hot_source = copy.deepcopy(TOUTIAO_ONE)
+        hot_source["data"][0]["Title"] = "猫" + surrogate + "突然爆火"
+        with self.subTest(boundary="hot human output"), mock.patch.object(
+            MEME_RADAR, "http_json", return_value=hot_source
+        ):
+            code, output, errors = self.run_main_with_stderr(
+                ["hot", "--sources", "toutiao", "--state", "none"]
+            )
+            self.assertEqual(0, code)
+            self.assertEqual("", errors)
+            output.encode("utf-8")
+            self.assertNotIn(surrogate, output)
+            self.assertIn("猫突然爆火", output)
+
+        scan_pair = copy.deepcopy(BASIC_SCAN_PAIR)
+        scan_pair["baseToken"]["name"] = "Cat" + surrogate + "Coin"
+        with self.subTest(boundary="scan human output"), mock.patch.object(
+            MEME_RADAR, "http_json", return_value={"pairs": [scan_pair]}
+        ), mock.patch.object(MEME_RADAR.time, "sleep"):
+            code, output, errors = self.run_main_with_stderr(
+                ["scan", "--kw", "cat", "--delay", "0"]
+            )
+            self.assertEqual(0, code)
+            self.assertEqual("", errors)
+            output.encode("utf-8")
+            self.assertNotIn(surrogate, output)
+            self.assertIn("CatCoin", output)
+
     def test_scan_total_query_outage_returns_two(self):
         # Catches all failed DexScreener queries exiting successfully.
         with mock.patch.object(MEME_RADAR, "http_json", return_value={"_error": "offline"}), mock.patch.object(
