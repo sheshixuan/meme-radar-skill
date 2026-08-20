@@ -52,7 +52,7 @@
    "match": 3,
    "score": 10,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "solana",
@@ -78,7 +78,7 @@
    "match": 3,
    "score": 10,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "solana",
@@ -104,7 +104,7 @@
    "match": 3,
    "score": 10,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "bsc",
@@ -130,7 +130,7 @@
    "match": 3,
    "score": 10,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "bsc",
@@ -156,7 +156,7 @@
    "match": 3,
    "score": 10,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "solana",
@@ -182,7 +182,7 @@
    "match": 3,
    "score": 10,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "robinhood",
@@ -208,7 +208,7 @@
    "match": 3,
    "score": 10,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "robinhood",
@@ -234,7 +234,7 @@
    "match": 3,
    "score": 10,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "robinhood",
@@ -260,7 +260,7 @@
    "match": 3,
    "score": 10,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "robinhood",
@@ -286,7 +286,7 @@
    "match": 3,
    "score": 10,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "robinhood",
@@ -312,7 +312,7 @@
    "match": 3,
    "score": 10,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "robinhood",
@@ -338,7 +338,7 @@
    "match": 3,
    "score": 10,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "robinhood",
@@ -364,7 +364,7 @@
    "match": 3,
    "score": 10,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "robinhood",
@@ -390,7 +390,7 @@
    "match": 3,
    "score": 10,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "robinhood",
@@ -416,7 +416,7 @@
    "match": 3,
    "score": 10,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "robinhood",
@@ -442,7 +442,7 @@
    "match": 3,
    "score": 9,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "robinhood",
@@ -468,7 +468,7 @@
    "match": 3,
    "score": 9,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "solana",
@@ -494,7 +494,7 @@
    "match": 3,
    "score": 9,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "robinhood",
@@ -520,7 +520,7 @@
    "match": 3,
    "score": 9,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "robinhood",
@@ -546,7 +546,7 @@
    "match": 3,
    "score": 9,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "robinhood",
@@ -572,7 +572,7 @@
    "match": 3,
    "score": 8,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "solana",
@@ -598,7 +598,7 @@
    "match": 3,
    "score": 8,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "bsc",
@@ -624,7 +624,7 @@
    "match": 3,
    "score": 8,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "bsc",
@@ -650,7 +650,7 @@
    "match": 3,
    "score": 8,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "bsc",
@@ -676,7 +676,7 @@
    "match": 3,
    "score": 8,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "bsc",
@@ -702,7 +702,7 @@
    "match": 3,
    "score": 8,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "solana",
@@ -728,7 +728,7 @@
    "match": 3,
    "score": 8,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "bsc",
@@ -754,7 +754,7 @@
    "match": 3,
    "score": 8,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "bsc",
@@ -780,7 +780,7 @@
    "match": 3,
    "score": 8,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "bsc",
@@ -806,7 +806,7 @@
    "match": 3,
    "score": 8,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "bsc",
@@ -832,7 +832,7 @@
    "match": 3,
    "score": 8,
    "flags": [],
-   "tier": "关注·轻仓(≤2%)"
+   "tier": "高优先级尽调"
   },
   {
    "chainId": "bsc",
@@ -1466,5 +1466,11 @@
    "flags": [],
    "tier": "回避"
   }
- ]
+ ],
+ "notice": "风险提示：结果仅用于市场信息侦察，不是个性化投资建议。决策前须独立核验合约地址、持有人分布、可卖出性与流动性；本工具不会执行交易。",
+ "snapshot": {
+  "historical": true,
+  "current_evidence": false,
+  "description": "Historical snapshot; not current market evidence."
+ }
 }

@@ -1,6 +1,6 @@
 # Meme Radar
 
-Meme Radar is an evidence-first agent skill for investigating whether Chinese social trends or hot searches have corresponding meme-coin candidates. It is market reconnaissance, not investment advice: it does not execute transactions, operate wallets, or give personalized position, entry, or stop-loss instructions.
+Meme Radar is an evidence-first agent skill for investigating whether Chinese social trends or hot searches have corresponding meme-coin candidates. It presents results as due-diligence research priorities and does not execute transactions or operate wallets.
 
 ## Canonical package
 
@@ -55,7 +55,9 @@ python3 skills/meme-radar/scripts/meme_radar.py scan --kw 牛来 niulai --json
 
 The public commands are `hot` and `scan`. The script uses Python 3.9+ standard-library code and currently calls the documented trend endpoints plus DexScreener. It does not automatically fall back to GeckoTerminal or a host web-search capability.
 
-For every result, preserve capture timestamps, source successes and failures, and direct market-data links. A same-name result is not proof of authenticity: separate exact candidates from namesake noise, and distinguish a real no-match result from source data being unavailable. Independently verify the exact contract, liquidity, sellability, holder distribution, and topic-to-token connection before any decision.
+For every result, preserve capture timestamps, source successes and failures, and direct market-data links. A same-name result is not proof of authenticity: separate exact candidates from namesake noise, distinguish a real no-match result from source data being unavailable, and use the score only as a research-priority ranking (`高优先级尽调` / `观察` / `回避`).
+
+风险提示：结果仅用于市场信息侦察，不是个性化投资建议。决策前须独立核验合约地址、持有人分布、可卖出性与流动性；本工具不会执行交易。
 
 ## Compatibility
 
@@ -63,7 +65,7 @@ Codex and Claude Code receive runtime discovery smoke tests. DSH receives byte-i
 
 ## Example reports
 
-See `examples/reports/` for historical snapshots captured on 2026-08-17.
+See `examples/reports/` for historical, non-current snapshots captured on 2026-08-17; their timestamps and raw observations are preserved as archival evidence only.
 
 ## License
 

@@ -30,6 +30,10 @@ DEXSCREENER = "https://api.dexscreener.com/latest/dex/search?q={q}"
 TOUTIAO = "https://www.toutiao.com/hot-event/hot-board/?origin=toutiao_pc"
 BILIBILI = "https://api.bilibili.com/x/web-interface/search/square?limit=10"
 BAIDU = "https://top.baidu.com/board?tab=realtime"
+RISK_NOTICE = (
+    "风险提示：结果仅用于市场信息侦察，不是个性化投资建议。"
+    "决策前须独立核验合约地址、持有人分布、可卖出性与流动性；本工具不会执行交易。"
+)
 
 
 def reconfigure_out():
@@ -401,6 +405,7 @@ def cmd_hot(args):
     result = {
         "mode": "hot",
         "status": status,
+        "notice": RISK_NOTICE,
         "scanned_at_utc": stamp(start),
         "scanned_at_cn": stamp(cn_now()),
         "sources_ok": completed,
@@ -422,6 +427,7 @@ def cmd_hot(args):
         print(json.dumps(result, ensure_ascii=False, indent=1))
         return exit_code
     print("## 热搜快照 (抓取时间 UTC %s / 北京 %s)" % (result["scanned_at_utc"], result["scanned_at_cn"]))
+    print(RISK_NOTICE)
     if status == "invalid_request":
         print("请求无效: 未选择可识别的热搜源。")
         return exit_code
@@ -552,7 +558,7 @@ def evaluate(rec):
     if flags:
         tier = "回避(红旗)"
     elif total >= 8:
-        tier = "关注·轻仓(≤2%)"
+        tier = "高优先级尽调"
     elif total >= 5:
         tier = "观察"
     else:
@@ -591,7 +597,7 @@ def short_addr(a):
 
 
 def tier_rank(t):
-    return 0 if t.startswith("关注") else 1 if t.startswith("观察") else 2
+    return 0 if t == "高优先级尽调" else 1 if t == "观察" else 2
 
 
 def cmd_scan(args):
@@ -674,6 +680,7 @@ def cmd_scan(args):
     result = {
         "mode": "scan",
         "status": status,
+        "notice": RISK_NOTICE,
         "scanned_at_utc": stamp(start),
         "scanned_at_cn": stamp(cn_now()),
         "keywords": variants,
@@ -694,6 +701,7 @@ def cmd_scan(args):
         print(json.dumps(result, ensure_ascii=False, indent=1))
         return exit_code
     print("## meme 币侦察 (抓取时间 UTC %s / 北京 %s)" % (result["scanned_at_utc"], result["scanned_at_cn"]))
+    print(RISK_NOTICE)
     if status == "invalid_request":
         print("请求无效: 未提供检索关键词。")
         return exit_code
@@ -714,7 +722,8 @@ def cmd_scan(args):
             print("已存档至: " + str(Path(args.out).expanduser()))
         return exit_code
     print()
-    print("| 关键词 | 代币(地址) | 链 | DEX | 价格$ | 市值 | 流动性 | 币龄 | 24h量 | 24h买/卖 | 匹配 | 分 | 红旗 | 建议 |")
+    print("评分用于尽调研究优先级排序，不构成交易指引。")
+    print("| 关键词 | 代币(地址) | 链 | DEX | 价格$ | 市值 | 流动性 | 币龄 | 24h量 | 24h买/卖 | 匹配 | 分 | 红旗 | 风险分档 |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for r in main:
         sym = r["token"]["symbol"] or "-"

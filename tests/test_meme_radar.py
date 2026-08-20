@@ -42,6 +42,21 @@ BILIBILI_ONE = {
 }
 
 
+def record(**overrides):
+    value = {
+        "match": 3,
+        "liquidityUsd": 100000.0,
+        "ageHours": 12.0,
+        "marketCap": 100000.0,
+        "volume24h": 50000.0,
+        "buys24h": 10,
+        "sells24h": 5,
+        "totalPairs": 2,
+    }
+    value.update(overrides)
+    return value
+
+
 class FakeResponse:
     def __init__(self, payload):
         self.payload = payload
@@ -101,6 +116,47 @@ class MemeRadarTests(unittest.TestCase):
         partial = {"token": {"symbol": "CATS", "name": "Catapult"}}
         self.assertEqual(3, MEME_RADAR.match_score(exact, ["catcoin"]))
         self.assertEqual(1, MEME_RADAR.match_score(partial, ["cat"]))
+
+    def test_evaluate_uses_due_diligence_labels(self):
+        # Catches a high score being presented as a trade prescription instead of research priority.
+        self.assertEqual("高优先级尽调", MEME_RADAR.evaluate(record())[2])
+        self.assertEqual(
+            "观察",
+            MEME_RADAR.evaluate(
+                record(match=1, liquidityUsd=30000, ageHours=48,
+                       volume24h=0, buys24h=0, sells24h=0)
+            )[2],
+        )
+        self.assertEqual(
+            "回避(红旗)",
+            MEME_RADAR.evaluate(record(liquidityUsd=4000))[2],
+        )
+
+    def test_tier_rank_prioritizes_research_before_observation_and_avoidance(self):
+        # Catches a due-diligence result being sorted below observation or either avoidance subtype.
+        self.assertEqual(
+            ["高优先级尽调", "观察", "回避(红旗)", "回避"],
+            sorted(
+                ["回避(红旗)", "观察", "回避", "高优先级尽调"],
+                key=MEME_RADAR.tier_rank,
+            ),
+        )
+
+    def test_scan_reports_shared_due_diligence_notice_in_text_and_json(self):
+        # Catches either presentation mode omitting the required market-reconnaissance notice.
+        with mock.patch.object(MEME_RADAR, "http_json", return_value={"pairs": []}), mock.patch.object(
+            MEME_RADAR.time, "sleep"
+        ):
+            code, output = self.run_main(["scan", "--kw", "cat", "--json"])
+        self.assertEqual(0, code)
+        self.assertEqual(MEME_RADAR.RISK_NOTICE, json.loads(output)["notice"])
+
+        with mock.patch.object(MEME_RADAR, "http_json", return_value={"pairs": []}), mock.patch.object(
+            MEME_RADAR.time, "sleep"
+        ):
+            code, output = self.run_main(["scan", "--kw", "cat"])
+        self.assertEqual(0, code)
+        self.assertIn(MEME_RADAR.RISK_NOTICE, output)
 
     def test_http_json_retries_429_then_succeeds(self):
         # Catches retryable HTTP errors being returned without the documented retry.

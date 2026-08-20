@@ -1,6 +1,6 @@
 ---
 name: meme-radar
-description: Use when investigating whether a Chinese social trend, hot search, meme, or catchphrase has a corresponding meme coin, or when scanning current trend sources for anomalous topics and ranking token matches for due diligence. Do not use for trade execution, wallet operations, or personalized buy or sell instructions.
+description: Use when investigating whether a Chinese social trend, hot search, meme, or catchphrase has a corresponding meme coin, or when scanning current trend sources for anomalous topics and ranking token matches for due diligence. Do not use for transaction execution or wallet operations.
 license: MIT
 compatibility: Requires Python 3.9+ and outbound HTTPS access to public trend and market-data endpoints.
 metadata:
@@ -37,4 +37,6 @@ The script currently calls the documented trend endpoints and DexScreener. Gecko
 
 Report the UTC and Beijing capture times, successful source names, failed source names with errors, keyword variants, and direct market-data links for every material candidate. Clearly distinguish a successful search with no match from data unavailable because sources failed.
 
-Never execute a transaction, connect or operate a wallet, or provide position sizing, entry, stop-loss, or personalized buy/sell instructions. Present findings as evidence-backed reconnaissance, not investment advice. Before any user decision, require independent verification of the exact contract, liquidity, sellability, holder distribution, and the link between the social trend and the token.
+Use `高优先级尽调`, `观察`, and `回避` (including `回避(红旗)`) only as research-priority risk tiers, never as transaction guidance. Present findings as evidence-backed reconnaissance rather than personalized investment advice.
+
+风险提示：结果仅用于市场信息侦察，不是个性化投资建议。决策前须独立核验合约地址、持有人分布、可卖出性与流动性；本工具不会执行交易。
