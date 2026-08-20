@@ -7,15 +7,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SKILL_DIR = ROOT / "skills" / "meme-radar"
 SKILL = SKILL_DIR / "SKILL.md"
-DISTRIBUTION_FILES = (
-    ROOT / "README.md",
-    SKILL,
-    SKILL_DIR / "scripts" / "meme_radar.py",
-    ROOT / "examples" / "reports" / "demo-report-20260817.md",
-    ROOT / "examples" / "reports" / "meme-radar-scan-20260817T153518Z.json",
-    ROOT / "examples" / "reports" / "meme-radar-scan-20260817T153526Z.json",
-    ROOT / "examples" / "reports" / "meme-radar-scan-20260817T153534Z.json",
-)
+DISTRIBUTION_FILES = {
+    "README": ROOT / "README.md",
+    "canonical skill": SKILL,
+    "scanner source": SKILL_DIR / "scripts" / "meme_radar.py",
+    "Markdown example": ROOT / "examples" / "reports" / "demo-report-20260817.md",
+    "JSON snapshot 153518": ROOT / "examples" / "reports" / "meme-radar-scan-20260817T153518Z.json",
+    "JSON snapshot 153526": ROOT / "examples" / "reports" / "meme-radar-scan-20260817T153526Z.json",
+    "JSON snapshot 153534": ROOT / "examples" / "reports" / "meme-radar-scan-20260817T153534Z.json",
+}
 DUE_DILIGENCE_NOTICE = (
     "风险提示：结果仅用于市场信息侦察，不是个性化投资建议。"
     "决策前须独立核验合约地址、持有人分布、可卖出性与流动性；本工具不会执行交易。"
@@ -37,8 +37,9 @@ def top_level_frontmatter(path):
 
 class SkillContractTests(unittest.TestCase):
     def test_user_facing_distribution_uses_risk_tiers_and_shared_notice(self):
-        # Catches trade prescriptions returning to any published human or JSON artifact.
-        combined_text = "\n".join(path.read_text(encoding="utf-8") for path in DISTRIBUTION_FILES)
+        # Catches trade prescriptions or a missing notice in any published human or JSON artifact.
+        texts = {name: path.read_text(encoding="utf-8") for name, path in DISTRIBUTION_FILES.items()}
+        combined_text = "\n".join(texts.values())
         for forbidden in (
             "关注·轻仓",
             "≤2%",
@@ -47,7 +48,9 @@ class SkillContractTests(unittest.TestCase):
             "分档购买建议",
         ):
             self.assertNotIn(forbidden, combined_text)
-        self.assertIn(DUE_DILIGENCE_NOTICE, combined_text)
+        for name, text in texts.items():
+            with self.subTest(distribution_file=name):
+                self.assertIn(DUE_DILIGENCE_NOTICE, text)
         for required in ("合约地址", "持有人分布", "可卖出性", "流动性"):
             self.assertIn(required, DUE_DILIGENCE_NOTICE)
 

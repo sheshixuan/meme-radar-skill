@@ -28,6 +28,18 @@ TOUTIAO_ONE = {
     ]
 }
 TOUTIAO_EMPTY = {"data": []}
+BASIC_SCAN_PAIR = {
+    "chainId": "bsc",
+    "dexId": "pancakeswap",
+    "pairAddress": "0xpair",
+    "url": "https://dexscreener.com/bsc/0xpair",
+    "baseToken": {"address": "0xtoken", "name": "Cat Coin", "symbol": "CAT"},
+    "liquidity": {"usd": 100000},
+    "volume": {"h24": 50000},
+    "marketCap": 100000,
+    "pairCreatedAt": 999_956_800_000,
+    "txns": {"h24": {"buys": 10, "sells": 5}},
+}
 BILIBILI_ONE = {
     "data": {
         "trending": {
@@ -132,6 +144,26 @@ class MemeRadarTests(unittest.TestCase):
             MEME_RADAR.evaluate(record(liquidityUsd=4000))[2],
         )
 
+    def test_evaluate_preserves_due_diligence_tier_boundaries_and_red_flag_override(self):
+        # Catches either threshold moving by one point or a red flag losing precedence over a high score.
+        cases = (
+            (8, "高优先级尽调", record(liquidityUsd=100000, ageHours=48, volume24h=0, buys24h=0, sells24h=0)),
+            (7, "观察", record(liquidityUsd=30000, ageHours=48, volume24h=0, buys24h=0, sells24h=0)),
+            (5, "观察", record(match=1, liquidityUsd=10000, ageHours=12, volume24h=0, buys24h=0, sells24h=0)),
+            (4, "回避", record(match=0, liquidityUsd=10000, ageHours=12, volume24h=0, buys24h=0, sells24h=0)),
+        )
+        for expected_total, expected_tier, value in cases:
+            with self.subTest(total=expected_total):
+                total, flags, tier = MEME_RADAR.evaluate(value)
+                self.assertEqual(expected_total, total)
+                self.assertEqual([], flags)
+                self.assertEqual(expected_tier, tier)
+
+        total, flags, tier = MEME_RADAR.evaluate(record(liquidityUsd=4000))
+        self.assertEqual(8, total)
+        self.assertIn("流动性<$5k", flags)
+        self.assertEqual("回避(红旗)", tier)
+
     def test_tier_rank_prioritizes_research_before_observation_and_avoidance(self):
         # Catches a due-diligence result being sorted below observation or either avoidance subtype.
         self.assertEqual(
@@ -142,21 +174,35 @@ class MemeRadarTests(unittest.TestCase):
             ),
         )
 
-    def test_scan_reports_shared_due_diligence_notice_in_text_and_json(self):
-        # Catches either presentation mode omitting the required market-reconnaissance notice.
-        with mock.patch.object(MEME_RADAR, "http_json", return_value={"pairs": []}), mock.patch.object(
+    def test_hot_reports_shared_due_diligence_notice_in_text_and_json(self):
+        # Catches either hot-list presentation mode omitting the required market-reconnaissance notice.
+        with mock.patch.object(MEME_RADAR, "http_json", return_value=TOUTIAO_ONE):
+            code, output = self.run_main(["hot", "--sources", "toutiao", "--state", "none", "--json"])
+        self.assertEqual(0, code)
+        self.assertEqual(MEME_RADAR.RISK_NOTICE, json.loads(output)["notice"])
+
+        with mock.patch.object(MEME_RADAR, "http_json", return_value=TOUTIAO_ONE):
+            code, output = self.run_main(["hot", "--sources", "toutiao", "--state", "none"])
+        self.assertEqual(0, code)
+        self.assertIn(MEME_RADAR.RISK_NOTICE, output)
+
+    def test_scan_reports_notice_and_risk_tier_framing_in_text_and_json(self):
+        # Catches scanner output losing its notice, risk-tier column, or research-priority framing.
+        with mock.patch.object(MEME_RADAR, "http_json", return_value={"pairs": [BASIC_SCAN_PAIR]}), mock.patch.object(
             MEME_RADAR.time, "sleep"
-        ):
+        ), mock.patch.object(MEME_RADAR.time, "time", return_value=1_000_000_000):
             code, output = self.run_main(["scan", "--kw", "cat", "--json"])
         self.assertEqual(0, code)
         self.assertEqual(MEME_RADAR.RISK_NOTICE, json.loads(output)["notice"])
 
-        with mock.patch.object(MEME_RADAR, "http_json", return_value={"pairs": []}), mock.patch.object(
+        with mock.patch.object(MEME_RADAR, "http_json", return_value={"pairs": [BASIC_SCAN_PAIR]}), mock.patch.object(
             MEME_RADAR.time, "sleep"
-        ):
+        ), mock.patch.object(MEME_RADAR.time, "time", return_value=1_000_000_000):
             code, output = self.run_main(["scan", "--kw", "cat"])
         self.assertEqual(0, code)
         self.assertIn(MEME_RADAR.RISK_NOTICE, output)
+        self.assertIn("风险分档", output)
+        self.assertIn("尽调研究优先级", output)
 
     def test_http_json_retries_429_then_succeeds(self):
         # Catches retryable HTTP errors being returned without the documented retry.

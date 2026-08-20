@@ -30,10 +30,7 @@ DEXSCREENER = "https://api.dexscreener.com/latest/dex/search?q={q}"
 TOUTIAO = "https://www.toutiao.com/hot-event/hot-board/?origin=toutiao_pc"
 BILIBILI = "https://api.bilibili.com/x/web-interface/search/square?limit=10"
 BAIDU = "https://top.baidu.com/board?tab=realtime"
-RISK_NOTICE = (
-    "风险提示：结果仅用于市场信息侦察，不是个性化投资建议。"
-    "决策前须独立核验合约地址、持有人分布、可卖出性与流动性；本工具不会执行交易。"
-)
+RISK_NOTICE = "风险提示：结果仅用于市场信息侦察，不是个性化投资建议。决策前须独立核验合约地址、持有人分布、可卖出性与流动性；本工具不会执行交易。"
 
 
 def reconfigure_out():
