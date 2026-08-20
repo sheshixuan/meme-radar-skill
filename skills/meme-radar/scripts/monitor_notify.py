@@ -60,6 +60,7 @@ def main():
     ap.add_argument("--gainers-top", type=int, default=8, help="方向B 计入通知的涨幅池条数(默认 8)")
     ap.add_argument("--min-liq", type=float, default=5000.0, help="方向A scan 最小流动性")
     ap.add_argument("--notify", type=int, default=1, help="是否弹 macOS 通知(默认 1)")
+    ap.add_argument("--runlog", default=str(Path.home() / ".dsh/meme-radar/runlog.jsonl"), help="runlog 入库文件(默认 ~/.dsh/meme-radar/runlog.jsonl)")
     args = ap.parse_args()
 
     scanner = Path(args.skill_dir) / "meme_radar.py"
@@ -140,6 +141,9 @@ def main():
     md.append("注: 双信号 = 该市值池 24h 暴涨 >%g%% 且其币名出现在当前热搜中, 双向互证高置信信号。" % args.pct)
     text = "\n".join(md)
     write_report(reports_dir, ts, {"ts": ts, "hot": hot, "anomalies": a_hits, "gainers": g, "double": doubled, "pct": args.pct}, text)
+    a_out, a_err = run_json([sys.executable, str(scanner), "runlog", "--action", "append", "--input", str(reports_dir / ("monitor-%s.json" % ts)), "--log", args.runlog])
+    if a_err:
+        print("note: runlog append failed: %s" % a_err)
     if args.notify:
         notify("Meme Radar 双向监测", msg)
     print(text)

@@ -43,7 +43,7 @@ python3 "$resolved_script" gainers --pct 50 --limit 20
 
 `gainers` lists chain pools whose 24h change exceeds the threshold (GeckoTerminal trending pools across Solana / BSC / Ethereum / Base / TRON). For the top gainers, use host web search to check whether a corresponding news item or social trend explains the move, and cross-reference the base token name/symbol against the current hot-search terms. When a pool is up >50% **and** its name/symbol also appears in hot search or a matching news item, report it as a high-confidence `[双信号]` (double-signal); a pump with no matching news is "市场发烧 / 题材待查" and lower priority. Use this bidirectional evidence to recalibrate which topics the market actually endorses.
 
-The bundled `monitor_notify.py` runs both directions (`hot` + `gainers`) every hour and cross-marks double-signals with a macOS notification. You may also run it manually: `python3 "$resolved_monitor" --pct 50`.
+The bundled `monitor_notify.py` runs both directions (`hot` + `gainers`) every hour and cross-marks double-signals with a macOS notification, then auto-appends the snapshot to the runlog (`~/.dsh/meme-radar/runlog.jsonl`) via `runlog --action append`. You may also run it manually: `python3 "$resolved_monitor" --pct 50`. Periodically run `runlog --action review --limit 20` to backtest whether double-signal pools outperformed single-direction ones and to tune `--pct` / the hot-topic matcher.
 
 ## Report requirements and safety boundary
 

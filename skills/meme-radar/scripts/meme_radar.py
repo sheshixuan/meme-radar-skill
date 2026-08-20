@@ -1050,6 +1050,7 @@ def cmd_gainers(args):
             name = attr.get("name") or ""
             base, _, quote = name.partition(" / ")
             rel = (pool.get("relationships") or {}).get("base_token") or {}
+            rel_data = (rel.get("data") or {}).get("address") or ""
             rows.append({
                 "network": net,
                 "pool": name,
@@ -1057,8 +1058,11 @@ def cmd_gainers(args):
                 "quote": quote.strip(),
                 "h24": round(h24, 1),
                 "h6": to_float(pct_map.get("h6")),
-                "token_address": (rel.get("data") or {}).get("address") or "",
-                "url": attr.get("url") or "",
+                "pool_address": attr.get("address") or "",
+                "base_token": rel_data,
+                "price_usd": to_float(attr.get("base_token_price_usd")),
+                "fdv_usd": to_float(attr.get("fdv_usd")),
+                "reserve_usd": to_float(attr.get("reserve_in_usd")),
             })
         time.sleep(args.delay)
     rows.sort(key=lambda r: -(r["h24"] or 0))
@@ -1099,6 +1103,181 @@ def cmd_gainers(args):
             r["h24"], r["h6"] or 0.0, r["quote"], " | " + r["url"] if r.get("url") else ""))
     return 0
 
+
+
+
+# ---------- runlog: 记录 + 回溯 ----------
+RUNLOG_DEFAULT = "~/.dsh/meme-radar/runlog.jsonl"
+GECKOTERMINAL_POOL = "https://api.geckoterminal.com/api/v2/networks/{net}/pools/{addr}"
+
+
+def _log_path(p):
+    return os.path.expanduser(p or RUNLOG_DEFAULT)
+
+
+def _load_records(path):
+    records = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    try:
+                        records.append(json.loads(line))
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    return records
+
+
+def _fnum(v):
+    return "-" if v is None else ("%.6g" % v)
+
+
+def _fpct(v):
+    if v is None:
+        return "-"
+    return "%+.1f%%" % (v * 100) if abs(v) < 10 else "%+.0f%%" % (v * 100)
+
+
+def runlog_append(args):
+    path = _log_path(args.log)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(args.input, encoding="utf-8") as f:
+        data = json.load(f)
+    ts = data.get("ts") or data.get("scanned_at_utc") or ""
+    if not ts:
+        print("error: input has no ts")
+        return 2
+    existing = {r.get("ts") for r in _load_records(path)}
+    if ts in existing:
+        print("skip (ts already logged): %s" % ts)
+        return 0
+    gainers = []
+    for x in data.get("gainers") or []:
+        gainers.append({
+            "network": x.get("network"),
+            "base": x.get("base"),
+            "quote": x.get("quote"),
+            "h24": x.get("h24"),
+            "pool_address": x.get("pool_address"),
+            "base_token": x.get("base_token"),
+            "price_usd": x.get("price_usd"),
+            "fdv_usd": x.get("fdv_usd"),
+            "double": bool(x.get("double")),
+        })
+    record = {
+        "ts": ts,
+        "pct": data.get("pct"),
+        "anomalies": data.get("anomalies") or [],
+        "gainers": gainers,
+        "double": [g["base"] for g in gainers if g["double"]],
+    }
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + chr(10))
+    print("logged: ts=%s gainers=%d double=%d -> %s" % (ts, len(gainers), len(record["double"]), path))
+    return 0
+
+
+def runlog_review(args):
+    path = _log_path(args.log)
+    records = _load_records(path)
+    if not records:
+        print("no records in %s" % path)
+        return 0
+    seen = {}
+    for rec in records:
+        for g in rec.get("gainers") or []:
+            key = (g.get("network"), g.get("pool_address") or g.get("base"))
+            if not key[0] or not key[1]:
+                continue
+            if key not in seen:
+                seen[key] = {"rec": g}
+    items = list(seen.items())
+    limit = args.limit if args.limit else len(items)
+    results = []
+    for (net, addr), info in items[:limit]:
+        url = GECKOTERMINAL_POOL.format(net=net, addr=addr)
+        d = http_json(url, timeout=args.timeout)
+        at = (d.get("data") or {}).get("attributes") or {}
+        now_price = to_float(at.get("base_token_price_usd"))
+        now_h24 = to_float((at.get("price_change_percentage") or {}).get("h24"))
+        rec_price = to_float(info["rec"].get("price_usd"))
+        ret = None
+        if rec_price and now_price is not None:
+            ret = (now_price - rec_price) / rec_price
+        results.append({
+            "network": net,
+            "base": info["rec"].get("base"),
+            "double": bool(info["rec"].get("double")),
+            "recorded_h24": info["rec"].get("h24"),
+            "recorded_price_usd": rec_price,
+            "now_price_usd": now_price,
+            "now_h24": now_h24,
+            "return_since_record": ret,
+            "error": d.get("_error"),
+        })
+        time.sleep(args.delay)
+    ok_rows = [r for r in results if r.get("return_since_record") is not None]
+    db = [r for r in ok_rows if r.get("double")]
+    sg = [r for r in ok_rows if not r.get("double")]
+
+    def stat(rows):
+        if not rows:
+            return {"n": len(rows), "avg": None, "win": None}
+        avg = sum(r["return_since_record"] for r in rows) / len(rows)
+        win = sum(1 for r in rows if r["return_since_record"] > 0) / len(rows)
+        return {"n": len(rows), "avg": avg, "win": win}
+
+    sd, ss = stat(db), stat(sg)
+    lines = ["## runlog 回溯 (%d 条记录, %d/%d 池可取价)" % (len(records), len(ok_rows), len(results)), ""]
+    lines.append("| 池 | 链 | 类 | 记录时24h% | 记录价$ | 现价$ | 记录后涨跌 | 现24h% |")
+    lines.append("|---|---|---|---|---|---|---|---|")
+    shown = results[: args.limit if args.limit else 50]
+    for r in shown:
+        if r.get("error"):
+            lines.append("| %s | %s | %s | %+.1f%% | %s | - | err:%s | - |" % (
+                r.get("base") or "-", r.get("network"), "双" if r.get("double") else "单",
+                r.get("recorded_h24") or 0, _fnum(r.get("recorded_price_usd")), r.get("error")))
+            continue
+        lines.append("| %s | %s | %s | %+.1f%% | %s | %s | %s | %s |" % (
+            r.get("base") or "-", r.get("network"), "双" if r.get("double") else "单",
+            r.get("recorded_h24") or 0, _fnum(r.get("recorded_price_usd")), _fnum(r.get("now_price_usd")),
+            _fpct(r.get("return_since_record")), _fnum(r.get("now_h24"))))
+    lines.append("")
+    lines.append("### 汇总")
+    lines.append("- 双信号池: n=%s 平均记录后涨跌=%s 正收益占比=%s" % (sd["n"], _fpct(sd["avg"]), _fpct(sd["win"])))
+    lines.append("- 单一方向池: n=%s 平均记录后涨跌=%s 正收益占比=%s" % (ss["n"], _fpct(ss["avg"]), _fpct(ss["win"])))
+    hint = "双信号平均/胜率优于单一方向时, 说明反向(涨幅)与热搜双向互证有效;"
+    if sd["n"] >= 3 and ss["n"] >= 3 and sd["avg"] is not None and ss["avg"] is not None:
+        if sd["avg"] > ss["avg"]:
+            hint += " 建议维持/提高 --pct 阈值聚焦双信号。"
+        else:
+            hint += " 建议放宽阈值或调整热点匹配(当前双信号未优于单一)。"
+    lines.append(hint)
+    text = chr(10).join(lines)
+    if args.json:
+        print(json.dumps({"records": len(records), "ok": len(ok_rows), "stats": {"double": sd, "single": ss}, "rows": results}, ensure_ascii=False, indent=1))
+    else:
+        print(text)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as f:
+            f.write(text + chr(10))
+        print("已写: %s" % args.out)
+    return 0
+
+
+def cmd_runlog(args):
+    action = (args.action or "review").lower()
+    if action == "append":
+        return runlog_append(args)
+    if action == "review":
+        return runlog_review(args)
+    print("unknown runlog action: %s" % action)
+    return 2
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="meme_radar.py", description="meme 币侦察: 热搜 + DexScreener")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1129,6 +1308,16 @@ def build_parser():
     g.add_argument("--out", default=None, help="JSON 存档目录")
     g.add_argument("--json", action="store_true", help="stdout 输出 JSON")
     g.set_defaults(func=cmd_gainers)
+    rl = sub.add_parser("runlog", help="双向监测记录与回溯 (append 入库 / review 命中率)")
+    rl.add_argument("--action", default="review", choices=("append", "review"))
+    rl.add_argument("--input", default=None, help="append: 要入库的 monitor JSON 文件")
+    rl.add_argument("--log", default=None, help="runlog 文件路径(默认 ~/.dsh/meme-radar/runlog.jsonl)")
+    rl.add_argument("--limit", type=int, default=0, help="review: 最多回溯池数(0=全部)")
+    rl.add_argument("--delay", type=finite_nonnegative, default=DELAY, help="review 请求间隔秒(默认 1.0)")
+    rl.add_argument("--timeout", type=finite_positive, default=TIMEOUT, help="请求超时秒")
+    rl.add_argument("--out", default=None, help="review: 报告保存路径")
+    rl.add_argument("--json", action="store_true", help="review: stdout 输出 JSON")
+    rl.set_defaults(func=cmd_runlog)
     return p
 
 
