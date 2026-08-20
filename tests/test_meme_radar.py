@@ -1,0 +1,386 @@
+import importlib.util
+import io
+import json
+import os
+import tempfile
+import unittest
+import urllib.error
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCANNER_PATH = ROOT / "skills" / "meme-radar" / "scripts" / "meme_radar.py"
+
+SPEC = importlib.util.spec_from_file_location("meme_radar", SCANNER_PATH)
+MEME_RADAR = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MEME_RADAR)
+
+
+TOUTIAO_ONE = {
+    "data": [
+        {
+            "Title": "猫突然爆火",
+            "HotValue": "12,345",
+            "Url": "https://example.test/cat",
+        }
+    ]
+}
+TOUTIAO_EMPTY = {"data": []}
+BILIBILI_ONE = {
+    "data": {
+        "trending": {
+            "list": [
+                {
+                    "keyword": "猫突然爆火",
+                    "heat_score": 500,
+                }
+            ]
+        }
+    }
+}
+
+
+class FakeResponse:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        return False
+
+    def read(self):
+        return json.dumps(self.payload).encode("utf-8")
+
+
+class MemeRadarTests(unittest.TestCase):
+    def run_main(self, argv):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = MEME_RADAR.main(argv)
+        return code, output.getvalue()
+
+    def test_norm_keyword_normalizes_unicode_punctuation(self):
+        # Catches punctuation-specific normalization leaving Unicode quotes/colons behind.
+        self.assertEqual("猫离谱爆火", MEME_RADAR.norm_keyword(" ＃《猫：离谱》—“爆火”！ "))
+
+    def test_hot_signal_penalizes_conventional_news(self):
+        # Catches conventional-news blacklist hits being promoted as meme signals.
+        meme, penalty, reasons = MEME_RADAR.hot_signal("外交部回应关税问题")
+        self.assertEqual(0, meme)
+        self.assertEqual(4, penalty)
+        self.assertTrue(any(reason.startswith("常规新闻罚4") for reason in reasons))
+
+    def test_merge_hot_deduplicates_cross_source_topics(self):
+        # Catches punctuation variants producing duplicate cross-source topics.
+        merged = MEME_RADAR.merge_hot(
+            [
+                {"name": "头条", "items": [{"keyword": "《猫：爆火》", "heat": "1,000"}]},
+                {"name": "哔哩", "items": [{"keyword": "猫爆火", "heat": 500}]},
+            ]
+        )
+        self.assertEqual(1, len(merged))
+        self.assertEqual(["头条", "哔哩"], merged[0]["sources"])
+        self.assertEqual(1500.0, merged[0]["heat_total"])
+
+    def test_rank_signal_scores_new_and_rising_topics(self):
+        # Catches missing state comparisons for new entries and fast-rising topics.
+        state = {"items": {"rising": {"rank": 8, "heat": 100}}}
+        self.assertEqual((3, ["新进榜"]), MEME_RADAR.rank_signal("new", 2, 50, state))
+        score, reasons = MEME_RADAR.rank_signal("rising", 2, 190, state)
+        self.assertEqual(3, score)
+        self.assertIn("排名↑6", reasons)
+        self.assertTrue(any(reason.startswith("热度+") for reason in reasons))
+
+    def test_match_score_prefers_exact_token_names(self):
+        # Catches partial token-name matches receiving the exact-match score.
+        exact = {"token": {"symbol": "CAT", "name": "Cat Coin"}}
+        partial = {"token": {"symbol": "CATS", "name": "Catapult"}}
+        self.assertEqual(3, MEME_RADAR.match_score(exact, ["catcoin"]))
+        self.assertEqual(1, MEME_RADAR.match_score(partial, ["cat"]))
+
+    def test_http_json_retries_429_then_succeeds(self):
+        # Catches retryable HTTP errors being returned without the documented retry.
+        retry = urllib.error.HTTPError("https://example.test", 429, "rate limited", {}, None)
+        with mock.patch.object(
+            MEME_RADAR.urllib.request,
+            "urlopen",
+            side_effect=[retry, FakeResponse({"data": []})],
+        ), mock.patch.object(MEME_RADAR.time, "sleep"):
+            self.assertEqual({"data": []}, MEME_RADAR.http_json("https://example.test"))
+
+    def test_default_state_prefers_explicit_environment_path(self):
+        # Catches MEME_RADAR_STATE losing precedence to XDG or the fallback home.
+        env = {"MEME_RADAR_STATE": "/tmp/explicit-state.json", "XDG_STATE_HOME": "/tmp/xdg"}
+        self.assertEqual("/tmp/explicit-state.json", MEME_RADAR.default_state_path(env, "/home/test"))
+
+    def test_default_state_expands_tilde_consistently(self):
+        # Catches a tilde path being expanded for writes but not reads, or vice versa.
+        with tempfile.TemporaryDirectory() as temporary_home:
+            with mock.patch.dict(os.environ, {"HOME": temporary_home}, clear=False):
+                path = MEME_RADAR.default_state_path({"MEME_RADAR_STATE": "~/state.json"})
+                self.assertEqual(str(Path(temporary_home) / "state.json"), path)
+                MEME_RADAR.save_state("~/state.json", "2026-08-20T00:00:00", [])
+                self.assertEqual("2026-08-20T00:00:00", MEME_RADAR.load_state("~/state.json")["ts"])
+
+    def test_default_state_uses_xdg_state_home(self):
+        # Catches configured XDG state being ignored.
+        env = {"XDG_STATE_HOME": "/tmp/xdg-state"}
+        self.assertEqual(
+            "/tmp/xdg-state/meme-radar/hot-state.json",
+            MEME_RADAR.default_state_path(env, "/home/test"),
+        )
+
+    def test_default_state_falls_back_under_user_home(self):
+        # Catches fallback state returning to the caller's current directory.
+        self.assertEqual(
+            "/home/test/.local/state/meme-radar/hot-state.json",
+            MEME_RADAR.default_state_path({}, "/home/test"),
+        )
+
+    def test_build_parser_uses_portable_default_state(self):
+        # Catches argparse restoring the legacy CWD-relative state filename.
+        with mock.patch.dict(
+            os.environ,
+            {"MEME_RADAR_STATE": "/tmp/parser-state.json"},
+            clear=False,
+        ):
+            args = MEME_RADAR.build_parser().parse_args(["hot"])
+        self.assertEqual("/tmp/parser-state.json", args.state)
+
+    def test_state_round_trip(self):
+        # Catches save/load schema drift or state parent creation failures.
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "nested" / "state.json"
+            items = [{"keyword": "猫爆火", "heat_total": 321}]
+            MEME_RADAR.save_state(str(path), "2026-08-20T00:00:00", items)
+            self.assertEqual(
+                {
+                    "ts": "2026-08-20T00:00:00",
+                    "items": {"猫爆火": {"rank": 1, "heat": 321}},
+                },
+                MEME_RADAR.load_state(str(path)),
+            )
+
+    def test_atomic_write_creates_parent_and_replaces_state(self):
+        # Catches non-atomic overwrite or missing explicit-path parent creation.
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "nested" / "state.json"
+            path.parent.mkdir()
+            path.write_bytes(b'{"sentinel": true}\n')
+            MEME_RADAR.atomic_write_json(str(path), {"replacement": True})
+            self.assertEqual({"replacement": True}, json.loads(path.read_text(encoding="utf-8")))
+            self.assertEqual([], list(path.parent.glob(".*.tmp")))
+
+    def test_hot_json_still_persists_state_and_explicit_report(self):
+        # Catches --json returning before state and report persistence.
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            state = root / "state" / "hot.json"
+            reports = root / "reports" / "nested"
+            with mock.patch.object(MEME_RADAR, "http_json", return_value=TOUTIAO_ONE):
+                code, output = self.run_main(
+                    ["hot", "--sources", "toutiao", "--state", str(state), "--out", str(reports), "--json"]
+                )
+            self.assertEqual(0, code)
+            self.assertEqual("ok", json.loads(output)["status"])
+            self.assertTrue(state.is_file())
+            report_paths = list(reports.glob("meme-radar-hot-*.json"))
+            self.assertEqual(1, len(report_paths))
+            self.assertEqual("ok", json.loads(report_paths[0].read_text(encoding="utf-8"))["status"])
+
+    def test_hot_total_source_outage_returns_two_and_preserves_old_state(self):
+        # Catches total outage being reported as success and overwriting good history.
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state = Path(temporary_directory) / "state.json"
+            sentinel = b'{"keep": "byte-for-byte"}\n'
+            state.write_bytes(sentinel)
+            with mock.patch.object(MEME_RADAR, "http_json", return_value={"_error": "offline"}):
+                code, output = self.run_main(
+                    ["hot", "--sources", "toutiao", "--state", str(state), "--json"]
+                )
+            self.assertEqual(2, code)
+            self.assertEqual("source_unavailable", json.loads(output)["status"])
+            self.assertEqual(sentinel, state.read_bytes())
+
+    def test_hot_total_outage_text_never_claims_no_results(self):
+        # Catches a source outage being phrased as a legitimate empty trend board.
+        with mock.patch.object(MEME_RADAR, "http_json", return_value={"_error": "offline"}):
+            code, output = self.run_main(["hot", "--sources", "toutiao", "--state", "none"])
+        self.assertEqual(2, code)
+        self.assertIn("数据源暂不可用", output)
+        self.assertIn("头条: offline", output)
+        self.assertNotIn("未取得", output)
+        self.assertNotIn("未发现", output)
+
+    def test_hot_partial_source_failure_returns_zero_with_partial_status(self):
+        # Catches one working provider plus one failed provider being treated as total failure.
+        def response(url, **kwargs):
+            if url == MEME_RADAR.TOUTIAO:
+                return TOUTIAO_ONE
+            return {"_error": "offline"}
+
+        with mock.patch.object(MEME_RADAR, "http_json", side_effect=response):
+            code, output = self.run_main(
+                ["hot", "--sources", "toutiao,bilibili", "--state", "none", "--json"]
+            )
+        result = json.loads(output)
+        self.assertEqual(0, code)
+        self.assertEqual("partial", result["status"])
+        self.assertEqual(["头条"], result["sources_ok"])
+        self.assertEqual(1, len(result["sources_failed"]))
+
+    def test_hot_successful_empty_sources_returns_zero(self):
+        # Catches a schema-valid empty provider response being counted as an outage.
+        with mock.patch.object(MEME_RADAR, "http_json", return_value=TOUTIAO_EMPTY):
+            code, output = self.run_main(
+                ["hot", "--sources", "toutiao", "--state", "none", "--json"]
+            )
+        result = json.loads(output)
+        self.assertEqual(0, code)
+        self.assertEqual("ok", result["status"])
+        self.assertEqual(["头条"], result["sources_ok"])
+        self.assertEqual(0, result["total"])
+
+    def test_hot_empty_or_unknown_source_selection_returns_two(self):
+        # Catches empty or entirely unknown source selections silently succeeding.
+        for selection in ("", "unknown", "unknown,also-unknown"):
+            with self.subTest(selection=selection):
+                code, output = self.run_main(
+                    ["hot", "--sources", selection, "--state", "none", "--json"]
+                )
+                self.assertEqual(2, code)
+                self.assertEqual("invalid_request", json.loads(output)["status"])
+
+    def test_hot_malformed_success_payload_returns_two(self):
+        # Catches HTTP-200 provider schema failures being counted as valid empty boards.
+        cases = (
+            ("toutiao", "json", {}),
+            ("bilibili", "json", {"data": {"trending": {}}}),
+            ("baidu", "text", "<html><body>login page</body></html>"),
+        )
+        for source, kind, payload in cases:
+            with self.subTest(source=source):
+                json_patch = mock.patch.object(MEME_RADAR, "http_json", return_value=payload)
+                text_patch = mock.patch.object(MEME_RADAR, "http_text", return_value=payload)
+                with json_patch if kind == "json" else text_patch:
+                    code, output = self.run_main(
+                        ["hot", "--sources", source, "--state", "none", "--json"]
+                    )
+                self.assertEqual(2, code)
+                self.assertEqual("source_unavailable", json.loads(output)["status"])
+
+    def test_hot_from_unrelated_cwd_does_not_write_legacy_state(self):
+        # Catches the default hot state leaking into an unrelated caller project.
+        with tempfile.TemporaryDirectory() as temporary_home, tempfile.TemporaryDirectory() as temporary_cwd:
+            original_cwd = Path.cwd()
+            try:
+                with mock.patch.dict(
+                    os.environ,
+                    {"HOME": temporary_home, "MEME_RADAR_STATE": "", "XDG_STATE_HOME": ""},
+                    clear=False,
+                ), mock.patch.object(MEME_RADAR, "http_json", return_value=TOUTIAO_EMPTY):
+                    os.chdir(temporary_cwd)
+                    code, _ = self.run_main(["hot", "--sources", "toutiao", "--json"])
+            finally:
+                os.chdir(str(original_cwd))
+            self.assertEqual(0, code)
+            self.assertFalse((Path(temporary_cwd) / ".meme-radar-hot-state.json").exists())
+            self.assertTrue(
+                (Path(temporary_home) / ".local" / "state" / "meme-radar" / "hot-state.json").is_file()
+            )
+
+    def test_scan_json_still_writes_explicit_report(self):
+        # Catches --json returning before an explicitly requested scan report is written.
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            reports = Path(temporary_directory) / "reports" / "nested"
+            with mock.patch.object(MEME_RADAR, "http_json", return_value={"pairs": []}), mock.patch.object(
+                MEME_RADAR.time, "sleep"
+            ):
+                code, output = self.run_main(
+                    ["scan", "--kw", "cat", "--out", str(reports), "--json"]
+                )
+            self.assertEqual(0, code)
+            self.assertEqual("ok", json.loads(output)["status"])
+            report_paths = list(reports.glob("meme-radar-scan-*.json"))
+            self.assertEqual(1, len(report_paths))
+            self.assertEqual("ok", json.loads(report_paths[0].read_text(encoding="utf-8"))["status"])
+
+    def test_scan_total_query_outage_returns_two(self):
+        # Catches all failed DexScreener queries exiting successfully.
+        with mock.patch.object(MEME_RADAR, "http_json", return_value={"_error": "offline"}), mock.patch.object(
+            MEME_RADAR.time, "sleep"
+        ):
+            code, output = self.run_main(["scan", "--kw", "cat", "dog", "--json"])
+        self.assertEqual(2, code)
+        self.assertEqual("source_unavailable", json.loads(output)["status"])
+
+    def test_scan_total_outage_text_never_claims_no_match(self):
+        # Catches a query outage being phrased as a valid zero-token search.
+        with mock.patch.object(MEME_RADAR, "http_json", return_value={"_error": "offline"}), mock.patch.object(
+            MEME_RADAR.time, "sleep"
+        ):
+            code, output = self.run_main(["scan", "--kw", "cat"])
+        self.assertEqual(2, code)
+        self.assertIn("数据源暂不可用", output)
+        self.assertIn("cat: offline", output)
+        self.assertNotIn("未发现", output)
+        self.assertNotIn("未取得", output)
+
+    def test_scan_malformed_success_payload_returns_two(self):
+        # Catches missing or wrong-typed pairs fields being treated as valid zero results.
+        for payload in ({}, {"pairs": {}}, {"pairs": "not-a-list"}):
+            with self.subTest(payload=payload), mock.patch.object(
+                MEME_RADAR, "http_json", return_value=payload
+            ), mock.patch.object(MEME_RADAR.time, "sleep"):
+                code, output = self.run_main(["scan", "--kw", "cat", "--json"])
+                self.assertEqual(2, code)
+                self.assertEqual("source_unavailable", json.loads(output)["status"])
+
+    def test_scan_successful_zero_match_returns_zero(self):
+        # Catches schema-valid empty/null pair results being treated as unavailable.
+        for payload in ({"pairs": []}, {"pairs": None}):
+            with self.subTest(payload=payload), mock.patch.object(
+                MEME_RADAR, "http_json", return_value=payload
+            ), mock.patch.object(MEME_RADAR.time, "sleep"):
+                code, output = self.run_main(["scan", "--kw", "cat", "--json"])
+                result = json.loads(output)
+                self.assertEqual(0, code)
+                self.assertEqual("ok", result["status"])
+                self.assertEqual(0, result["matched"])
+
+    def test_scan_no_keyword_returns_two(self):
+        # Catches a scan with no keyword being classified as a completed empty query.
+        code, output = self.run_main(["scan", "--kw", "--json"])
+        self.assertEqual(2, code)
+        self.assertEqual("invalid_request", json.loads(output)["status"])
+
+    def test_enrich_tolerates_malformed_numeric_fields(self):
+        # Catches NaN/Infinity/text/comma values raising or leaking non-finite metrics.
+        pair = {
+            "baseToken": {"address": "token", "name": "Cat", "symbol": "CAT"},
+            "liquidity": {"usd": "NaN"},
+            "volume": {"h24": "Infinity"},
+            "marketCap": "1e309",
+            "fdv": "not-a-number",
+            "priceUsd": "NaN",
+            "pairCreatedAt": "not-a-timestamp",
+            "txns": {"h24": {"buys": "1,234", "sells": "arbitrary text"}},
+        }
+        with mock.patch.object(MEME_RADAR.time, "time", return_value=2_000_000_000):
+            record = MEME_RADAR.enrich(pair)
+        self.assertEqual(0.0, record["liquidityUsd"])
+        self.assertEqual(0.0, record["volume24h"])
+        self.assertEqual(0.0, record["marketCap"])
+        self.assertEqual(0.0, record["fdv"])
+        self.assertIsNone(record["priceUsd"])
+        self.assertIsNone(record["ageHours"])
+        self.assertEqual(1234, record["buys24h"])
+        self.assertEqual(0, record["sells24h"])
+
+
+if __name__ == "__main__":
+    unittest.main()

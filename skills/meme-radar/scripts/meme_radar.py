@@ -10,14 +10,18 @@
 """
 import argparse
 import json
+import math
 import os
 import re
 import sys
+import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
 TIMEOUT = 12
@@ -49,6 +53,39 @@ def stamp(dt):
 
 def cn_now():
     return datetime.now(timezone.utc) + timedelta(hours=8)
+
+
+def default_state_path(environ=None, home=None):
+    env = os.environ if environ is None else environ
+    explicit = env.get("MEME_RADAR_STATE")
+    if explicit:
+        return str(Path(explicit).expanduser())
+    base = env.get("XDG_STATE_HOME")
+    if not base:
+        user_home = Path.home() if home is None else Path(home)
+        base = user_home / ".local" / "state"
+    return str(Path(base).expanduser() / "meme-radar" / "hot-state.json")
+
+
+def atomic_write_json(path, payload):
+    target = Path(path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(
+        prefix=".%s." % target.name,
+        suffix=".tmp",
+        dir=str(target.parent),
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=1)
+            handle.write("\n")
+        os.replace(temporary, target)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def http_json(url, timeout=TIMEOUT, retries=2, referer=None):
@@ -95,10 +132,14 @@ def http_text(url, timeout=TIMEOUT, retries=2):
 
 def fetch_toutiao():
     d = http_json(TOUTIAO)
-    if d.get("_error"):
+    if isinstance(d, dict) and d.get("_error"):
         return [], d["_error"]
+    if not isinstance(d, dict) or not isinstance(d.get("data"), list):
+        return [], "invalid schema: expected data list"
     out = []
-    for it in d.get("data") or []:
+    for it in d["data"]:
+        if not isinstance(it, dict):
+            continue
         t = (it.get("Title") or "").strip()
         if not t:
             continue
@@ -109,11 +150,17 @@ def fetch_toutiao():
 
 def fetch_bilibili():
     d = http_json(BILIBILI, referer="https://www.bilibili.com")
-    if d.get("_error"):
+    if isinstance(d, dict) and d.get("_error"):
         return [], d["_error"]
-    lst = ((d.get("data") or {}).get("trending") or {}).get("list") or []
+    data = d.get("data") if isinstance(d, dict) else None
+    trending = data.get("trending") if isinstance(data, dict) else None
+    lst = trending.get("list") if isinstance(trending, dict) else None
+    if not isinstance(lst, list):
+        return [], "invalid schema: expected data.trending.list list"
     out = []
     for x in lst:
+        if not isinstance(x, dict):
+            continue
         t = x.get("keyword") or x.get("show_name") or ""
         if not t:
             continue
@@ -125,6 +172,8 @@ def fetch_baidu():
     html = http_text(BAIDU)
     if html is None:
         return [], "fetch failed"
+    if "c-single-text-ellipsis" not in html:
+        return [], "invalid schema: expected board title markers"
     titles = []
     for m in re.finditer(r'class="c-single-text-ellipsis">\s*([^<]{2,}?)\s*<', html):
         t = m.group(1).strip()
@@ -144,11 +193,10 @@ def to_num(v):
     """把可能为字符串的热度值安全转成 float。"""
     try:
         if isinstance(v, bool):
-            return int(v)
-        if isinstance(v, (int, float)):
             return float(v)
         s = str(v).replace(",", "").strip()
-        return float(s) if s else 0.0
+        number = float(s) if s else 0.0
+        return number if math.isfinite(number) else 0.0
     except Exception:
         return 0.0
 
@@ -156,13 +204,11 @@ def to_num(v):
 def norm_keyword(s):
     s = (s or "").strip().lower()
     s = re.sub(r"[#＃\s]+", "", s)
-    s = re.sub(r"[《》「」『』【】()（）\[\]·!！?？。,.、\-—_/\\|]+", "", s)
-    return s
+    return "".join(ch for ch in s if not unicodedata.category(ch).startswith("P"))
 
 
 
 # ---------- 反常度评分(hot) ----------
-import os
 # 常规新闻黑词:命中即降权(同时命中梗化信号时罚分减半)
 NEWS_BLACKLIST = [
     "回应", "外交部", "中方", "使馆", "联合国", "会谈", "访问", "召见", "交涉", "抗议", "制裁", "关税", "军演", "冲突", "战争", "局势",
@@ -229,7 +275,7 @@ def hot_signal(text):
 
 def load_state(path):
     try:
-        with open(path, encoding="utf-8") as f:
+        with Path(path).expanduser().open(encoding="utf-8") as f:
             return json.load(f)
     except Exception:
         return None
@@ -239,10 +285,7 @@ def save_state(path, ts_iso, items):
     payload = {"ts": ts_iso, "items": {}}
     for i, r in enumerate(items):
         payload["items"][norm_keyword(r["keyword"])] = {"rank": i + 1, "heat": r.get("heat_total") or 0}
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    atomic_write_json(path, payload)
 
 
 def rank_signal(key, rank, heat, state):
@@ -298,20 +341,27 @@ def cmd_hot(args):
         "bilibili": (fetch_bilibili, "哔哩"),
         "baidu": (fetch_baidu, "百度"),
     }
-    sources = []
-    failed = []
+    recognized = []
     for key in wanted:
-        if key not in fetchers:
-            continue
+        if key in fetchers and key not in recognized:
+            recognized.append(key)
+    sources = []
+    completed = []
+    failed = []
+    for key in recognized:
         fn, label = fetchers[key]
         items, err = fn()
         if err:
             failed.append("%s: %s" % (label, err))
-        elif items:
-            sources.append({"name": label, "items": items})
+        else:
+            completed.append(label)
+            if items:
+                sources.append({"name": label, "items": items})
     merged = merge_hot(sources)
-    state_enabled = bool(args.state) and args.state.lower() != "none"
-    state = load_state(args.state) if state_enabled else None
+    state_value = str(args.state) if args.state is not None else ""
+    state_enabled = bool(state_value) and state_value.lower() != "none"
+    state_path = str(Path(state_value).expanduser()) if state_enabled else None
+    state = load_state(state_path) if state_enabled else None
     has_state = state is not None
     rank_of = {norm_keyword(r["keyword"]): i + 1 for i, r in enumerate(merged)}
     for r in merged:
@@ -329,11 +379,21 @@ def cmd_hot(args):
     top_anomaly = [r for r in merged if r["anomaly"] >= threshold]
     top_anomaly.sort(key=lambda r: (-r["anomaly"], -r["heat_total"]))
     merged.sort(key=lambda r: (-len(r["sources"]), -(r["heat_total"] or 0)))
+    requested = len(recognized)
+    if requested == 0:
+        status, exit_code = "invalid_request", 2
+    elif not completed:
+        status, exit_code = "source_unavailable", 2
+    elif failed:
+        status, exit_code = "partial", 0
+    else:
+        status, exit_code = "ok", 0
     result = {
         "mode": "hot",
+        "status": status,
         "scanned_at_utc": stamp(start),
         "scanned_at_cn": stamp(cn_now()),
-        "sources_ok": [s["name"] for s in sources],
+        "sources_ok": completed,
         "sources_failed": failed,
         "state_new": state is None,
         "anomaly_threshold": threshold,
@@ -344,10 +404,20 @@ def cmd_hot(args):
     }
     if args.out:
         save_json(args.out, "meme-radar-hot", result)
+    state_saved = False
+    if state_enabled and completed:
+        save_state(state_path, stamp(start), merged)
+        state_saved = True
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=1))
-        return
+        return exit_code
     print("## 热搜快照 (抓取时间 UTC %s / 北京 %s)" % (result["scanned_at_utc"], result["scanned_at_cn"]))
+    if status == "invalid_request":
+        print("请求无效: 未选择可识别的热搜源。")
+        return exit_code
+    if status == "source_unavailable":
+        print("数据源暂不可用: " + "; ".join(failed))
+        return exit_code
     if failed:
         print("部分源不可用: " + "; ".join(failed))
     if not has_state:
@@ -355,7 +425,9 @@ def cmd_hot(args):
     print("反常度阈值: %d (公式: 榜单0-3 + 语言0-4 - 常规新闻罚0/2/4)" % threshold)
     if not merged:
         print("未取得任何热搜词。")
-        return
+        if state_saved:
+            print("\n榜单状态已保存: %s" % state_path)
+        return exit_code
     if top_anomaly:
         print("\n== 反常热点 top %d ==" % len(top_anomaly))
         for i, r in enumerate(top_anomaly[: args.top], 1):
@@ -366,9 +438,9 @@ def cmd_hot(args):
     print("\n== 全量快照(括号内为反常度) ==")
     for i, r in enumerate(merged[: args.top], 1):
         print("%d. %s [%d] (%s)" % (i, r["keyword"], r["anomaly"], "+".join(r["sources"])))
-    if state_enabled:
-        save_state(args.state, stamp(start), merged)
-        print("\n榜单状态已保存: %s" % args.state)
+    if state_saved:
+        print("\n榜单状态已保存: %s" % state_path)
+    return exit_code
 
 
 # ---------- scan: DexScreener 检索 ----------
@@ -385,9 +457,20 @@ def to_float(v):
         if isinstance(v, bool):
             return float(v)
         s = str(v).replace(",", "").strip()
-        return float(s) if s else None
+        number = float(s) if s else None
+        return number if number is not None and math.isfinite(number) else None
     except Exception:
         return None
+
+
+def to_int(value, default=0):
+    number = to_float(value)
+    if number is None:
+        return default
+    try:
+        return int(number)
+    except (OverflowError, TypeError, ValueError):
+        return default
 
 
 def enrich(pair):
@@ -398,11 +481,11 @@ def enrich(pair):
     mcap = to_float(pair.get("marketCap")) or 0.0
     fdv = to_float(pair.get("fdv")) or 0.0
     price = to_float(pair.get("priceUsd"))
-    created = pair.get("pairCreatedAt")
-    age_h = ((time.time() * 1000.0) - created) / 3.6e6 if created else None
+    created = to_float(pair.get("pairCreatedAt"))
+    age_h = ((time.time() * 1000.0) - created) / 3.6e6 if created is not None else None
     t24 = (pair.get("txns") or {}).get("h24") or {}
-    buys = int(t24.get("buys") or 0)
-    sells = int(t24.get("sells") or 0)
+    buys = to_int(t24.get("buys"))
+    sells = to_int(t24.get("sells"))
     return {
         "chainId": pair.get("chainId"),
         "dexId": pair.get("dexId"),
@@ -503,21 +586,30 @@ def tier_rank(t):
 
 def cmd_scan(args):
     start = utc_now()
-    variants = list(args.kw)
+    variants = [str(keyword).strip() for keyword in (args.kw or []) if str(keyword).strip()]
     variants_norm = [norm(v) for v in variants]
     best = {}          # (chain, token_addr) -> best record by liquidity
     pair_addrs = {}    # (chain, token_addr) -> set(pairAddress)
     query_hits = {}    # keyword -> raw pair count
     raw_total = 0
     errs = []
+    completed = []
     for kw in variants:
         d = http_json(DEXSCREENER.format(q=urllib.parse.quote_plus(kw)), timeout=args.timeout)
-        if d.get("_error"):
+        if isinstance(d, dict) and d.get("_error"):
             errs.append("%s: %s" % (kw, d["_error"]))
             query_hits[kw] = 0
             time.sleep(args.delay)
             continue
-        pairs = d.get("pairs") or []
+        if not isinstance(d, dict) or "pairs" not in d or (
+            d["pairs"] is not None and not isinstance(d["pairs"], list)
+        ):
+            errs.append("%s: invalid schema: expected pairs list or null" % kw)
+            query_hits[kw] = 0
+            time.sleep(args.delay)
+            continue
+        pairs = d["pairs"] or []
+        completed.append(kw)
         query_hits[kw] = len(pairs)
         raw_total += len(pairs)
         for p in pairs:
@@ -555,8 +647,18 @@ def cmd_scan(args):
     main = [r for r in matched if passes(r)]
     excluded_low = len(matched) - len(main)
     main.sort(key=lambda r: (tier_rank(r["tier"]), -r["score"], -r["liquidityUsd"]))
+    requested = len(variants)
+    if requested == 0:
+        status, exit_code = "invalid_request", 2
+    elif not completed:
+        status, exit_code = "source_unavailable", 2
+    elif errs:
+        status, exit_code = "partial", 0
+    else:
+        status, exit_code = "ok", 0
     result = {
         "mode": "scan",
+        "status": status,
         "scanned_at_utc": stamp(start),
         "scanned_at_cn": stamp(cn_now()),
         "keywords": variants,
@@ -571,11 +673,19 @@ def cmd_scan(args):
         "main": main,
         "noise_sample": noise[:5],
     }
+    if args.out:
+        save_json(args.out, "meme-radar-scan", result)
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=1))
-        return
+        return exit_code
     print("## meme 币侦察 (抓取时间 UTC %s / 北京 %s)" % (result["scanned_at_utc"], result["scanned_at_cn"]))
+    if status == "invalid_request":
+        print("请求无效: 未提供检索关键词。")
+        return exit_code
     print("关键词: " + " / ".join(variants))
+    if status == "source_unavailable":
+        print("数据源暂不可用: " + "; ".join(errs))
+        return exit_code
     print("原始 pair %d → 去重 token %d (匹配 %d, 无关同名/噪声 %d, 过滤掉 %d)。%s" % (
         raw_total, len(rows), len(matched), len(noise), excluded_low,
         ("检索错误: " + "; ".join(errs) + "。") if errs else "无检索错误。"))
@@ -586,8 +696,8 @@ def cmd_scan(args):
             print("最接近的同名/同音 token 供参考: " + ", ".join(
                 "%s/%s" % (n["token"]["symbol"] or "?", n["chainId"]) for n in noise[:5]))
         if args.out:
-            print("已存档: " + save_json(args.out, "meme-radar-scan", result))
-        return
+            print("已存档至: " + str(Path(args.out).expanduser()))
+        return exit_code
     print()
     print("| 关键词 | 代币(地址) | 链 | DEX | 价格$ | 市值 | 流动性 | 币龄 | 24h量 | 24h买/卖 | 匹配 | 分 | 红旗 | 建议 |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
@@ -603,17 +713,16 @@ def cmd_scan(args):
             fmt_usd(r["volume24h"]), r["buys24h"], r["sells24h"], m, r["score"], flag, r["tier"]))
     if args.out:
         print()
-        print("已存档: " + save_json(args.out, "meme-radar-scan", result))
+        print("已存档至: " + str(Path(args.out).expanduser()))
+    return exit_code
 
 
 def save_json(out_dir, prefix, result):
-    if not os.path.isdir(out_dir):
-        os.makedirs(out_dir, exist_ok=True)
-    name = "%s-%s.json" % (prefix, utc_now().strftime("%Y%m%dT%H%M%SZ"))
-    path = os.path.join(out_dir, name)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(result, f, ensure_ascii=False, indent=1)
-    return path
+    directory = Path(out_dir).expanduser()
+    name = "%s-%s.json" % (prefix, utc_now().strftime("%Y%m%dT%H%M%S%fZ"))
+    path = directory / name
+    atomic_write_json(path, result)
+    return str(path)
 
 
 def build_parser():
@@ -622,13 +731,13 @@ def build_parser():
     h = sub.add_parser("hot", help="聚合头条/哔哩/百度热搜, 输出反常度评分")
     h.add_argument("--top", type=int, default=15, help="输出条数(默认 15)")
     h.add_argument("--sources", default="toutiao,bilibili,baidu", help="逗号分隔源: toutiao,bilibili,baidu")
-    h.add_argument("--state", default=".meme-radar-hot-state.json", help="榜单快照状态文件(默认 .meme-radar-hot-state.json; 传 none 关闭对比)")
+    h.add_argument("--state", default=default_state_path(), help="榜单快照状态文件(默认用户状态目录; 传 none 关闭对比)")
     h.add_argument("--min-anomaly", type=int, default=4, help="反常度阈值(默认 4; 首次运行自动降为 2)")
     h.add_argument("--out", default=None, help="JSON 存档目录")
     h.add_argument("--json", action="store_true", help="stdout 输出 JSON")
     h.set_defaults(func=cmd_hot)
     s = sub.add_parser("scan", help="关键词族检索 DexScreener")
-    s.add_argument("--kw", nargs="+", required=True, help="关键词变体(中文/拼音/英文/缩写)")
+    s.add_argument("--kw", nargs="*", default=[], help="关键词变体(中文/拼音/英文/缩写)")
     s.add_argument("--min-liq", type=float, default=10000.0, help="最小流动性 USD(默认 10000)")
     s.add_argument("--min-mcap", type=float, default=0.0, help="最小市值 USD")
     s.add_argument("--max-age-hours", type=float, default=None, help="最长币龄(小时), 不传不限")
@@ -640,11 +749,11 @@ def build_parser():
     return p
 
 
-def main():
+def main(argv=None):
     reconfigure_out()
-    args = build_parser().parse_args()
-    args.func(args)
+    args = build_parser().parse_args(argv)
+    return int(args.func(args) or 0)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
