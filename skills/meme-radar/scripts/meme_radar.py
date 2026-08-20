@@ -299,6 +299,15 @@ def hot_signal(text):
     return meme, penalty, reasons
 
 
+def state_number_is_finite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
 def validate_state(payload):
     if not isinstance(payload, dict):
         return False
@@ -315,19 +324,9 @@ def validate_state(payload):
             return False
         rank = entry.get("rank")
         heat = entry.get("heat")
-        if (
-            isinstance(rank, bool)
-            or not isinstance(rank, (int, float))
-            or not math.isfinite(rank)
-            or rank <= 0
-        ):
+        if not state_number_is_finite(rank) or rank <= 0:
             return False
-        if (
-            isinstance(heat, bool)
-            or not isinstance(heat, (int, float))
-            or not math.isfinite(heat)
-            or heat < 0
-        ):
+        if not state_number_is_finite(heat) or heat < 0:
             return False
     return True
 

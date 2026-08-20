@@ -632,11 +632,13 @@ class MemeRadarTests(unittest.TestCase):
             {"items": {"cat": {"rank": -1, "heat": 0}}},
             {"items": {"cat": {"rank": float("nan"), "heat": 0}}},
             {"items": {"cat": {"rank": float("inf"), "heat": 0}}},
+            {"items": {"cat": {"rank": 10**400, "heat": 0}}},
             {"items": {"cat": {"rank": "1", "heat": 0}}},
             {"items": {"cat": {"rank": 1, "heat": True}}},
             {"items": {"cat": {"rank": 1, "heat": -1}}},
             {"items": {"cat": {"rank": 1, "heat": float("nan")}}},
             {"items": {"cat": {"rank": 1, "heat": float("inf")}}},
+            {"items": {"cat": {"rank": 1, "heat": 10**400}}},
             {"items": {"cat": {"rank": 1, "heat": "0"}}},
         )
         for payload in invalid_payloads:
@@ -646,39 +648,68 @@ class MemeRadarTests(unittest.TestCase):
             MEME_RADAR.validate_state({"items": {"cat": {"rank": 1, "heat": 0.0}}})
         )
 
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            state = Path(temporary_directory) / "invalid-state.json"
-            invalid_bytes = json.dumps(
-                {"items": {"猫突然爆火": {"rank": "first", "heat": 10}}},
-                ensure_ascii=False,
-            ).encode("utf-8") + b"\n"
-            state.write_bytes(invalid_bytes)
+        invalid_disk_payloads = (
+            {"items": {"猫突然爆火": {"rank": 10**400, "heat": 10}}},
+            {"items": {"猫突然爆火": {"rank": 1, "heat": 10**400}}},
+        )
+        for invalid_disk_payload in invalid_disk_payloads:
+            with self.subTest(invalid_disk_payload=invalid_disk_payload):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    state = Path(temporary_directory) / "invalid-state.json"
+                    invalid_bytes = json.dumps(
+                        invalid_disk_payload,
+                        ensure_ascii=False,
+                    ).encode("utf-8") + b"\n"
+                    state.write_bytes(invalid_bytes)
 
-            with mock.patch.object(
-                MEME_RADAR, "http_json", return_value={"_error": "offline"}
-            ):
-                code, output, errors = self.run_main_with_stderr(
-                    ["hot", "--sources", "toutiao", "--state", str(state), "--json"]
-                )
-            self.assertEqual(2, code)
-            self.assertEqual("source_unavailable", self.strict_json_loads(output)["status"])
-            self.assertEqual(invalid_bytes, state.read_bytes())
-            self.assertIn("invalid state", errors.lower())
-            self.assertIn(str(state), errors)
-            self.assertNotIn("Traceback", errors)
+                    with mock.patch.object(
+                        MEME_RADAR, "http_json", return_value={"_error": "offline"}
+                    ):
+                        code, output, errors = self.run_main_with_stderr(
+                            [
+                                "hot",
+                                "--sources",
+                                "toutiao",
+                                "--state",
+                                str(state),
+                                "--json",
+                            ]
+                        )
+                    self.assertEqual(2, code)
+                    self.assertEqual(
+                        "source_unavailable",
+                        self.strict_json_loads(output)["status"],
+                    )
+                    self.assertEqual(invalid_bytes, state.read_bytes())
+                    self.assertIn("invalid state", errors.lower())
+                    self.assertIn(str(state), errors)
+                    self.assertNotIn("Traceback", errors)
 
-            with mock.patch.object(MEME_RADAR, "http_json", return_value=TOUTIAO_ONE):
-                code, output, errors = self.run_main_with_stderr(
-                    ["hot", "--sources", "toutiao", "--state", str(state), "--json"]
-                )
-            self.assertEqual(0, code)
-            self.assertEqual("ok", self.strict_json_loads(output)["status"])
-            self.assertNotEqual(invalid_bytes, state.read_bytes())
-            replacement = self.strict_json_loads(state.read_text(encoding="utf-8"))
-            self.assertTrue(MEME_RADAR.validate_state(replacement))
-            self.assertIn("invalid state", errors.lower())
-            self.assertIn(str(state), errors)
-            self.assertNotIn("Traceback", errors)
+                    with mock.patch.object(
+                        MEME_RADAR, "http_json", return_value=TOUTIAO_ONE
+                    ):
+                        code, output, errors = self.run_main_with_stderr(
+                            [
+                                "hot",
+                                "--sources",
+                                "toutiao",
+                                "--state",
+                                str(state),
+                                "--json",
+                            ]
+                        )
+                    self.assertEqual(0, code)
+                    self.assertEqual(
+                        "ok", self.strict_json_loads(output)["status"]
+                    )
+                    self.assertNotEqual(invalid_bytes, state.read_bytes())
+                    replacement = self.strict_json_loads(
+                        state.read_text(encoding="utf-8")
+                    )
+                    self.assertTrue(MEME_RADAR.validate_state(replacement))
+                    self.assertIn("invalid state", errors.lower())
+                    self.assertIn(str(state), errors)
+                    self.assertNotIn("Traceback", errors)
 
     def test_atomic_write_creates_parent_and_replaces_state(self):
         # Catches non-atomic overwrite or missing explicit-path parent creation.
