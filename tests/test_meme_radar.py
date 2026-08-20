@@ -7,7 +7,7 @@ import tempfile
 import unittest
 import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -105,6 +105,39 @@ class MemeRadarTests(unittest.TestCase):
             raise ValueError("non-standard JSON constant: %s" % value)
 
         return json.loads(text, parse_constant=reject_constant)
+
+    def assert_paired_capture_timestamps(self, result, clock):
+        # Catches a later clock read being labelled as the same capture instant.
+        self.assertEqual(1, clock.now.call_count)
+        captured_utc = datetime.fromisoformat(result["scanned_at_utc"])
+        captured_cn = datetime.fromisoformat(result["scanned_at_cn"])
+        self.assertEqual(timedelta(hours=8), captured_cn - captured_utc)
+
+    def test_hot_json_uses_one_capture_instant_for_utc_and_beijing_timestamps(self):
+        start = datetime(2026, 8, 20, 1, 2, 3, tzinfo=timezone.utc)
+        later = start + timedelta(seconds=9)
+        with mock.patch.object(MEME_RADAR, "http_json", return_value=TOUTIAO_ONE), mock.patch.object(
+            MEME_RADAR, "datetime"
+        ) as clock:
+            clock.now.side_effect = [start, later]
+            code, output = self.run_main(
+                ["hot", "--sources", "toutiao", "--state", "none", "--json"]
+            )
+        self.assertEqual(0, code)
+        self.assert_paired_capture_timestamps(json.loads(output), clock)
+
+    def test_scan_json_uses_one_capture_instant_for_utc_and_beijing_timestamps(self):
+        start = datetime(2026, 8, 20, 1, 2, 3, tzinfo=timezone.utc)
+        later = start + timedelta(seconds=10)
+        with mock.patch.object(
+            MEME_RADAR, "http_json", return_value={"pairs": [BASIC_SCAN_PAIR]}
+        ), mock.patch.object(MEME_RADAR.time, "sleep"), mock.patch.object(
+            MEME_RADAR, "datetime"
+        ) as clock:
+            clock.now.side_effect = [start, later]
+            code, output = self.run_main(["scan", "--kw", "cat", "--delay", "0", "--json"])
+        self.assertEqual(0, code)
+        self.assert_paired_capture_timestamps(json.loads(output), clock)
 
     def test_norm_keyword_normalizes_unicode_punctuation(self):
         # Catches punctuation-specific normalization leaving Unicode quotes/colons behind.
