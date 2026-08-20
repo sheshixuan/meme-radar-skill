@@ -33,6 +33,10 @@ BAIDU = "https://top.baidu.com/board?tab=realtime"
 RISK_NOTICE = "风险提示：结果仅用于市场信息侦察，不是个性化投资建议。决策前须独立核验合约地址、持有人分布、可卖出性与流动性；本工具不会执行交易。"
 
 
+class JsonSerializationError(ValueError):
+    """Raised when a result cannot be represented as strict JSON."""
+
+
 def reconfigure_out():
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -68,7 +72,19 @@ def default_state_path(environ=None, home=None):
     return str(Path(base).expanduser() / "meme-radar" / "hot-state.json")
 
 
+def json_text(payload):
+    try:
+        return json.dumps(payload, ensure_ascii=False, indent=1, allow_nan=False)
+    except (TypeError, ValueError) as error:
+        raise JsonSerializationError("JSON serialization failed: %s" % error) from error
+
+
+def print_json(payload):
+    print(json_text(payload))
+
+
 def atomic_write_json(path, payload):
+    serialized = json_text(payload)
     target = Path(path).expanduser()
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(
@@ -78,8 +94,7 @@ def atomic_write_json(path, payload):
     )
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=1)
-            handle.write("\n")
+            handle.write(serialized + "\n")
         os.replace(temporary, target)
     except Exception:
         try:
@@ -284,12 +299,50 @@ def hot_signal(text):
     return meme, penalty, reasons
 
 
+def validate_state(payload):
+    if not isinstance(payload, dict):
+        return False
+    items = payload.get("items")
+    if not isinstance(items, dict):
+        return False
+    for key, entry in items.items():
+        if (
+            not isinstance(key, str)
+            or not key
+            or norm_keyword(key) != key
+            or not isinstance(entry, dict)
+        ):
+            return False
+        rank = entry.get("rank")
+        heat = entry.get("heat")
+        if (
+            isinstance(rank, bool)
+            or not isinstance(rank, (int, float))
+            or not math.isfinite(rank)
+            or rank <= 0
+        ):
+            return False
+        if (
+            isinstance(heat, bool)
+            or not isinstance(heat, (int, float))
+            or not math.isfinite(heat)
+            or heat < 0
+        ):
+            return False
+    return True
+
+
 def load_state(path):
+    expanded = Path(path).expanduser()
     try:
-        with Path(path).expanduser().open(encoding="utf-8") as f:
-            return json.load(f)
+        with expanded.open(encoding="utf-8") as f:
+            payload = json.load(f)
     except Exception:
         return None
+    if not validate_state(payload):
+        print("Warning: invalid state ignored: %s" % expanded, file=sys.stderr)
+        return None
+    return payload
 
 
 def save_state(path, ts_iso, items):
@@ -421,7 +474,7 @@ def cmd_hot(args):
         save_state(state_path, stamp(start), merged)
         state_saved = True
     if args.json:
-        print(json.dumps(result, ensure_ascii=False, indent=1))
+        print_json(result)
         return exit_code
     print("## 热搜快照 (抓取时间 UTC %s / 北京 %s)" % (result["scanned_at_utc"], result["scanned_at_cn"]))
     print(RISK_NOTICE)
@@ -484,6 +537,53 @@ def to_int(value, default=0):
         return int(number)
     except (OverflowError, TypeError, ValueError):
         return default
+
+
+def pair_schema_error(pair):
+    if not isinstance(pair, dict):
+        return "expected pair entries as objects"
+
+    base_token = pair.get("baseToken")
+    if not isinstance(base_token, dict):
+        return "expected baseToken object"
+
+    containers = {}
+    for field in ("liquidity", "volume", "txns"):
+        value = pair.get(field)
+        if value is not None and not isinstance(value, dict):
+            return "expected %s object or null" % field
+        containers[field] = {} if value is None else value
+
+    txns_h24 = containers["txns"].get("h24")
+    if txns_h24 is not None and not isinstance(txns_h24, dict):
+        return "expected txns.h24 object or null"
+    txns_h24 = {} if txns_h24 is None else txns_h24
+
+    for field in ("chainId", "dexId", "pairAddress", "url"):
+        value = pair.get(field)
+        if value is not None and not isinstance(value, str):
+            return "expected %s string or null" % field
+    for field in ("address", "name", "symbol"):
+        value = base_token.get(field)
+        if value is not None and not isinstance(value, str):
+            return "expected baseToken.%s string or null" % field
+
+    scalar_values = (
+        ("priceUsd", pair.get("priceUsd")),
+        ("marketCap", pair.get("marketCap")),
+        ("fdv", pair.get("fdv")),
+        ("pairCreatedAt", pair.get("pairCreatedAt")),
+        ("liquidity.usd", containers["liquidity"].get("usd")),
+        ("volume.h24", containers["volume"].get("h24")),
+        ("txns.h24.buys", txns_h24.get("buys")),
+        ("txns.h24.sells", txns_h24.get("sells")),
+    )
+    for name, value in scalar_values:
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, (str, int, float))
+        ):
+            return "expected %s scalar or null" % name
+    return None
 
 
 def enrich(pair):
@@ -593,6 +693,54 @@ def short_addr(a):
     return "%s…%s" % (a[:6], a[-4:]) if len(a) > 12 else a
 
 
+BIDI_FORMAT_CONTROLS = {
+    "\u061c",
+    "\u200e",
+    "\u200f",
+    "\u202a",
+    "\u202b",
+    "\u202c",
+    "\u202d",
+    "\u202e",
+    "\u2066",
+    "\u2067",
+    "\u2068",
+    "\u2069",
+}
+MARKDOWN_ENTITIES = {
+    "\\": "&#92;",
+    "|": "&#124;",
+    "<": "&#60;",
+    ">": "&#62;",
+    "[": "&#91;",
+    "]": "&#93;",
+    "`": "&#96;",
+}
+
+
+def markdown_cell(value):
+    text = "" if value is None else str(value)
+    normalized = []
+    for character in text:
+        codepoint = ord(character)
+        if character.isspace():
+            normalized.append(" ")
+        elif (
+            codepoint <= 0x1F
+            or 0x7F <= codepoint <= 0x9F
+            or character in BIDI_FORMAT_CONTROLS
+        ):
+            continue
+        else:
+            normalized.append(MARKDOWN_ENTITIES.get(character, character))
+    rendered = " ".join("".join(normalized).split())
+    return rendered or "-"
+
+
+def markdown_row(values):
+    return "| " + " | ".join(markdown_cell(value) for value in values) + " |"
+
+
 def market_link(record):
     explicit = str(record.get("url") or "").strip()
     unsafe = any(
@@ -656,8 +804,14 @@ def cmd_scan(args):
             time.sleep(args.delay)
             continue
         pairs = d["pairs"] or []
-        if any(not isinstance(pair, dict) for pair in pairs):
-            errs.append("%s: invalid schema: expected pair entries as objects" % kw)
+        invalid_pair = None
+        for index, pair in enumerate(pairs):
+            error = pair_schema_error(pair)
+            if error:
+                invalid_pair = "pair %d: %s" % (index, error)
+                break
+        if invalid_pair:
+            errs.append("%s: invalid schema: %s" % (kw, invalid_pair))
             query_hits[kw] = 0
             time.sleep(args.delay)
             continue
@@ -679,9 +833,14 @@ def cmd_scan(args):
     for key, rec in best.items():
         rec["totalPairs"] = len(pair_addrs.get(key) or []) or 1
         rec["match"] = match_score(rec, variants_norm)
+        link = market_link(rec)
+        rec["marketLink"] = link
+        rec["evidenceStatus"] = "complete" if link else "incomplete"
         sc, flags, tier = evaluate(rec)
         rec["score"] = sc
         rec["flags"] = flags
+        if not link and tier == "高优先级尽调":
+            tier = "观察"
         rec["tier"] = tier
     rows = list(best.values())
     matched = [r for r in rows if r["match"] >= 1]
@@ -708,12 +867,16 @@ def cmd_scan(args):
         status, exit_code = "partial", 0
     else:
         status, exit_code = "ok", 0
+    sources_ok = ["DexScreener"] if completed else []
+    sources_failed = ["DexScreener — %s" % error for error in errs]
     result = {
         "mode": "scan",
         "status": status,
         "notice": RISK_NOTICE,
         "scanned_at_utc": stamp(start),
         "scanned_at_cn": stamp(cn_now()),
+        "sources_ok": sources_ok,
+        "sources_failed": sources_failed,
         "keywords": variants,
         "filters": {"min_liq": args.min_liq, "min_mcap": args.min_mcap, "max_age_hours": args.max_age_hours},
         "query_hits": query_hits,
@@ -729,28 +892,35 @@ def cmd_scan(args):
     if args.out:
         save_json(args.out, "meme-radar-scan", result)
     if args.json:
-        print(json.dumps(result, ensure_ascii=False, indent=1))
+        print_json(result)
         return exit_code
     print("## meme 币侦察 (抓取时间 UTC %s / 北京 %s)" % (result["scanned_at_utc"], result["scanned_at_cn"]))
     print(RISK_NOTICE)
     if status == "invalid_request":
         print("请求无效: 未提供检索关键词。")
         return exit_code
-    print("关键词: " + " / ".join(variants))
+    print("关键词: " + " / ".join(markdown_cell(value) for value in variants))
+    if sources_ok:
+        print("数据源成功: " + "; ".join(markdown_cell(value) for value in sources_ok))
+    if sources_failed:
+        print("数据源失败: " + "; ".join(markdown_cell(value) for value in sources_failed))
     if status == "source_unavailable":
-        print("数据源暂不可用: " + "; ".join(errs))
+        print("数据源暂不可用: " + "; ".join(markdown_cell(value) for value in sources_failed))
         return exit_code
     print("原始 pair %d → 去重 token %d (匹配 %d, 无关同名/噪声 %d, 过滤掉 %d)。%s" % (
         raw_total, len(rows), len(matched), len(noise), excluded_low,
-        ("检索错误: " + "; ".join(errs) + "。") if errs else "无检索错误。"))
+        ("检索错误: " + "; ".join(markdown_cell(value) for value in errs) + "。") if errs else "无检索错误。"))
     if not main:
         print()
         print("未发现符合过滤条件的对应 meme 币。")
         if noise:
             print("最接近的同名/同音 token 供参考: " + ", ".join(
-                "%s/%s" % (n["token"]["symbol"] or "?", n["chainId"]) for n in noise[:5]))
+                "%s/%s" % (
+                    markdown_cell(n["token"]["symbol"] or "?"),
+                    markdown_cell(n["chainId"]),
+                ) for n in noise[:5]))
         if args.out:
-            print("已存档至: " + str(Path(args.out).expanduser()))
+            print("已存档至: " + markdown_cell(Path(args.out).expanduser()))
         return exit_code
     print()
     print("评分用于尽调研究优先级排序，不构成交易指引。")
@@ -759,18 +929,33 @@ def cmd_scan(args):
     for r in main:
         sym = r["token"]["symbol"] or "-"
         addr = short_addr(r["token"]["address"])
-        token_cell = "%s (%s)" % (sym, addr)
+        token_cell = "%s / %s (%s)" % (r["token"]["name"] or "-", sym, addr)
         m = "精确" if r["match"] >= 3 else "部分"
         flag = "+".join(r["flags"]) if r["flags"] else "-"
-        link = market_link(r)
-        evidence = link if link else "证据不完整(%s/%s)" % (sym, r["chainId"] or "-")
-        print("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %d/%d | %s | %d | %s | %s | %s |" % (
-            r["role_kw"], token_cell, r["chainId"], r["dexId"] or "-",
-            fmt_usd(r["priceUsd"]), fmt_usd(r["marketCap"]), fmt_usd(r["liquidityUsd"]), fmt_age(r["ageHours"]),
-            fmt_usd(r["volume24h"]), r["buys24h"], r["sells24h"], m, r["score"], flag, r["tier"], evidence))
+        evidence = r["marketLink"] if r["marketLink"] else "证据不完整(%s/%s)" % (
+            sym,
+            r["chainId"] or "-",
+        )
+        print(markdown_row((
+            r["role_kw"],
+            token_cell,
+            r["chainId"],
+            r["dexId"] or "-",
+            fmt_usd(r["priceUsd"]),
+            fmt_usd(r["marketCap"]),
+            fmt_usd(r["liquidityUsd"]),
+            fmt_age(r["ageHours"]),
+            fmt_usd(r["volume24h"]),
+            "%d/%d" % (r["buys24h"], r["sells24h"]),
+            m,
+            r["score"],
+            flag,
+            r["tier"],
+            evidence,
+        )))
     if args.out:
         print()
-        print("已存档至: " + str(Path(args.out).expanduser()))
+        print("已存档至: " + markdown_cell(Path(args.out).expanduser()))
     return exit_code
 
 
@@ -780,6 +965,20 @@ def save_json(out_dir, prefix, result):
     path = directory / name
     atomic_write_json(path, result)
     return str(path)
+
+
+def finite_nonnegative(value):
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        raise argparse.ArgumentTypeError("must be finite and >= 0")
+    return number
+
+
+def finite_positive(value):
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("must be finite and > 0")
+    return number
 
 
 def build_parser():
@@ -795,11 +994,11 @@ def build_parser():
     h.set_defaults(func=cmd_hot)
     s = sub.add_parser("scan", help="关键词族检索 DexScreener")
     s.add_argument("--kw", nargs="*", default=[], help="关键词变体(中文/拼音/英文/缩写)")
-    s.add_argument("--min-liq", type=float, default=10000.0, help="最小流动性 USD(默认 10000)")
-    s.add_argument("--min-mcap", type=float, default=0.0, help="最小市值 USD")
-    s.add_argument("--max-age-hours", type=float, default=None, help="最长币龄(小时), 不传不限")
-    s.add_argument("--delay", type=float, default=DELAY, help="请求间隔秒(默认 1.0)")
-    s.add_argument("--timeout", type=float, default=TIMEOUT, help="请求超时秒")
+    s.add_argument("--min-liq", type=finite_nonnegative, default=10000.0, help="最小流动性 USD(默认 10000)")
+    s.add_argument("--min-mcap", type=finite_nonnegative, default=0.0, help="最小市值 USD")
+    s.add_argument("--max-age-hours", type=finite_nonnegative, default=None, help="最长币龄(小时), 不传不限")
+    s.add_argument("--delay", type=finite_nonnegative, default=DELAY, help="请求间隔秒(默认 1.0)")
+    s.add_argument("--timeout", type=finite_positive, default=TIMEOUT, help="请求超时秒")
     s.add_argument("--out", default=None, help="JSON 存档目录")
     s.add_argument("--json", action="store_true", help="stdout 输出 JSON")
     s.set_defaults(func=cmd_scan)
@@ -809,7 +1008,11 @@ def build_parser():
 def main(argv=None):
     reconfigure_out()
     args = build_parser().parse_args(argv)
-    return int(args.func(args) or 0)
+    try:
+        return int(args.func(args) or 0)
+    except JsonSerializationError as error:
+        print(str(error), file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
