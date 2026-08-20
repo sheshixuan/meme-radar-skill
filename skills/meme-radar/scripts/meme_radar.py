@@ -136,10 +136,11 @@ def fetch_toutiao():
         return [], d["_error"]
     if not isinstance(d, dict) or not isinstance(d.get("data"), list):
         return [], "invalid schema: expected data list"
+    for it in d["data"]:
+        if not isinstance(it, dict) or not isinstance(it.get("Title"), str):
+            return [], "invalid schema: expected data entries with string Title"
     out = []
     for it in d["data"]:
-        if not isinstance(it, dict):
-            continue
         t = (it.get("Title") or "").strip()
         if not t:
             continue
@@ -157,10 +158,19 @@ def fetch_bilibili():
     lst = trending.get("list") if isinstance(trending, dict) else None
     if not isinstance(lst, list):
         return [], "invalid schema: expected data.trending.list list"
-    out = []
     for x in lst:
         if not isinstance(x, dict):
-            continue
+            return [], "invalid schema: expected trending entries as objects"
+        keyword = x.get("keyword")
+        show_name = x.get("show_name")
+        if (
+            (keyword is not None and not isinstance(keyword, str))
+            or (show_name is not None and not isinstance(show_name, str))
+            or not any(isinstance(value, str) for value in (keyword, show_name))
+        ):
+            return [], "invalid schema: expected trending entry title string"
+    out = []
+    for x in lst:
         t = x.get("keyword") or x.get("show_name") or ""
         if not t:
             continue
@@ -609,6 +619,11 @@ def cmd_scan(args):
             time.sleep(args.delay)
             continue
         pairs = d["pairs"] or []
+        if any(not isinstance(pair, dict) for pair in pairs):
+            errs.append("%s: invalid schema: expected pair entries as objects" % kw)
+            query_hits[kw] = 0
+            time.sleep(args.delay)
+            continue
         completed.append(kw)
         query_hits[kw] = len(pairs)
         raw_total += len(pairs)

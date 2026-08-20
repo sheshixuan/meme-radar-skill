@@ -273,6 +273,27 @@ class MemeRadarTests(unittest.TestCase):
                 self.assertEqual(2, code)
                 self.assertEqual("source_unavailable", json.loads(output)["status"])
 
+    def test_hot_malformed_inner_elements_return_two(self):
+        # Catches malformed provider entries being skipped or normalized as valid topics.
+        cases = (
+            ("toutiao", {"data": [None]}),
+            ("toutiao", {"data": [{"Title": 123, "HotValue": 1}]}),
+            ("bilibili", {"data": {"trending": {"list": [None]}}}),
+            ("bilibili", {"data": {"trending": {"list": [{"keyword": 123}]}}}),
+        )
+        for source, payload in cases:
+            with self.subTest(source=source, payload=payload), mock.patch.object(
+                MEME_RADAR, "http_json", return_value=payload
+            ):
+                code, output = self.run_main(
+                    ["hot", "--sources", source, "--state", "none", "--json"]
+                )
+                result = json.loads(output)
+                self.assertEqual(2, code)
+                self.assertEqual("source_unavailable", result["status"])
+                self.assertEqual([], result["sources_ok"])
+                self.assertEqual(1, len(result["sources_failed"]))
+
     def test_hot_from_unrelated_cwd_does_not_write_legacy_state(self):
         # Catches the default hot state leaking into an unrelated caller project.
         with tempfile.TemporaryDirectory() as temporary_home, tempfile.TemporaryDirectory() as temporary_cwd:
@@ -339,6 +360,18 @@ class MemeRadarTests(unittest.TestCase):
                 code, output = self.run_main(["scan", "--kw", "cat", "--json"])
                 self.assertEqual(2, code)
                 self.assertEqual("source_unavailable", json.loads(output)["status"])
+
+    def test_scan_malformed_pair_element_returns_two_without_crashing(self):
+        # Catches a non-object pair being counted completed before enrich crashes.
+        with mock.patch.object(
+            MEME_RADAR, "http_json", return_value={"pairs": [None]}
+        ), mock.patch.object(MEME_RADAR.time, "sleep"):
+            code, output = self.run_main(["scan", "--kw", "cat", "--json"])
+        result = json.loads(output)
+        self.assertEqual(2, code)
+        self.assertEqual("source_unavailable", result["status"])
+        self.assertEqual(1, len(result["errors"]))
+        self.assertEqual(0, result["raw_pairs"])
 
     def test_scan_successful_zero_match_returns_zero(self):
         # Catches schema-valid empty/null pair results being treated as unavailable.
