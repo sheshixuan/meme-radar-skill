@@ -3,11 +3,9 @@
 
 import argparse
 import os
-import shutil
-import stat
 import sys
 from pathlib import Path
-from typing import List, NamedTuple, Optional, Sequence
+from typing import List, NamedTuple, Optional, Sequence, Tuple
 
 
 HOST_DIRS = {
@@ -19,18 +17,12 @@ HOSTS = ("codex", "claude", "dsh")
 SKILL_NAME = "meme-radar"
 
 
-class OwnershipReceipt(NamedTuple):
-    destination: Path
-    mode: str
-    device: int
-    inode: int
-    file_type: int
+class SnapshotEntry(NamedTuple):
+    relative_path: Path
+    kind: str
+    data: Optional[bytes]
     symlink_target: Optional[str]
-
-
-class InstallResult(NamedTuple):
-    action: str
-    receipt: Optional[OwnershipReceipt]
+    symlink_is_directory: bool
 
 
 def install_destinations(
@@ -53,58 +45,83 @@ def _destination_exists(destination: Path) -> bool:
     return destination.exists() or destination.is_symlink()
 
 
-def _same_owner(receipt: OwnershipReceipt) -> bool:
-    """Return whether a destination still has the captured filesystem identity."""
-    current = os.lstat(str(receipt.destination))
-    current_type = stat.S_IFMT(current.st_mode)
-    if (
-        current.st_dev != receipt.device
-        or current.st_ino != receipt.inode
-        or current_type != receipt.file_type
-    ):
-        return False
-    if current_type == stat.S_IFLNK:
-        return os.readlink(str(receipt.destination)) == receipt.symlink_target
-    return True
+def _snapshot_payload(source: Path) -> Tuple[SnapshotEntry, ...]:
+    """Read a payload into immutable records before any final destination claim."""
+    snapshot = []
+
+    def visit(directory: Path, relative_directory: Path) -> None:
+        with os.scandir(str(directory)) as children:
+            ordered_children = sorted(children, key=lambda child: child.name)
+        for child in ordered_children:
+            child_path = Path(child.path)
+            relative_path = relative_directory / child.name
+            if child.is_symlink():
+                snapshot.append(
+                    SnapshotEntry(
+                        relative_path=relative_path,
+                        kind="symlink",
+                        data=None,
+                        symlink_target=os.readlink(str(child_path)),
+                        symlink_is_directory=child.is_dir(),
+                    )
+                )
+            elif child.is_dir(follow_symlinks=False):
+                snapshot.append(
+                    SnapshotEntry(
+                        relative_path=relative_path,
+                        kind="directory",
+                        data=None,
+                        symlink_target=None,
+                        symlink_is_directory=False,
+                    )
+                )
+                visit(child_path, relative_path)
+            elif child.is_file(follow_symlinks=False):
+                with open(str(child_path), "rb") as source_file:
+                    data = source_file.read()
+                snapshot.append(
+                    SnapshotEntry(
+                        relative_path=relative_path,
+                        kind="file",
+                        data=data,
+                        symlink_target=None,
+                        symlink_is_directory=False,
+                    )
+                )
+            else:
+                raise ValueError("unsupported source entry: %s" % child_path)
+    visit(source, Path())
+    return tuple(snapshot)
 
 
-def _capture_receipt(destination: Path, mode: str) -> OwnershipReceipt:
-    """Capture and validate the identity created by an atomic claim."""
-    expected_type = stat.S_IFLNK if mode == "symlink" else stat.S_IFDIR
-    try:
-        claimed = os.lstat(str(destination))
-        claimed_type = stat.S_IFMT(claimed.st_mode)
-        if claimed_type != expected_type:
-            raise RuntimeError("claimed destination has unexpected file type")
-        symlink_target = (
-            os.readlink(str(destination)) if claimed_type == stat.S_IFLNK else None
-        )
-        receipt = OwnershipReceipt(
-            destination=destination,
-            mode=mode,
-            device=claimed.st_dev,
-            inode=claimed.st_ino,
-            file_type=claimed_type,
-            symlink_target=symlink_target,
-        )
-        if not _same_owner(receipt):
-            raise RuntimeError("claimed destination changed during receipt capture")
-    except (OSError, RuntimeError) as error:
-        print(
-            "warning: ownership changed; skipped ownership capture: %s"
-            % destination,
-            file=sys.stderr,
-        )
-        raise RuntimeError(
-            "ownership changed while capturing claim: %s" % destination
-        ) from error
-    return receipt
+def _materialize_snapshot(
+    snapshot: Sequence[SnapshotEntry], destination: Path
+) -> None:
+    """Create every snapshotted child exclusively under a claimed root."""
+    for entry in snapshot:
+        target = destination / entry.relative_path
+        if entry.kind == "directory":
+            target.mkdir(exist_ok=False)
+        elif entry.kind == "file":
+            with open(str(target), "xb") as destination_file:
+                destination_file.write(entry.data if entry.data is not None else b"")
+        elif entry.kind == "symlink":
+            target.symlink_to(
+                entry.symlink_target,
+                target_is_directory=entry.symlink_is_directory,
+            )
+        else:
+            raise ValueError("unsupported snapshot entry: %s" % entry.relative_path)
 
 
-def install_one(
-    source: Path, destination: Path, mode: str, dry_run: bool
-) -> InstallResult:
-    """Install one canonical payload, refusing to replace any destination."""
+def _install_one(
+    source: Path,
+    destination: Path,
+    mode: str,
+    dry_run: bool,
+    snapshot: Optional[Sequence[SnapshotEntry]],
+) -> str:
+    """Install from a supplied snapshot while preserving the public action text."""
     if mode not in ("copy", "symlink"):
         raise ValueError("unsupported install mode: %s" % mode)
     if _destination_exists(destination):
@@ -112,57 +129,44 @@ def install_one(
 
     action = "%s %s -> %s" % (mode, source, destination)
     if dry_run:
-        return InstallResult(action=action, receipt=None)
+        return action
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     if mode == "symlink":
-        destination.symlink_to(source.resolve(), target_is_directory=True)
-        receipt = _capture_receipt(destination, mode)
-        return InstallResult(action=action, receipt=receipt)
+        expected_target = str(source.resolve())
+        destination.symlink_to(expected_target, target_is_directory=True)
+        try:
+            target_matches = (
+                destination.is_symlink()
+                and os.readlink(str(destination)) == expected_target
+            )
+        except OSError:
+            target_matches = False
+        if not target_matches:
+            raise RuntimeError(
+                "symlink destination has unexpected target: %s" % destination
+            )
+        return action
 
-    receipt = None
-    try:
-        destination.mkdir(exist_ok=False)
-        receipt = _capture_receipt(destination, mode)
-        shutil.copytree(
-            str(source),
-            str(destination),
-            dirs_exist_ok=True,
-            symlinks=True,
-        )
-        return InstallResult(action=action, receipt=receipt)
-    except Exception:
-        if receipt is not None:
-            _remove_if_owned(receipt, "partial cleanup")
-        raise
-
-
-def _remove_created(destination: Path, mode: str) -> None:
-    """Remove a destination known to have been created by this invocation."""
-    if mode == "symlink":
-        destination.unlink()
-    else:
-        shutil.rmtree(str(destination))
+    if snapshot is None:
+        raise ValueError("copy snapshot is required")
+    destination.mkdir(exist_ok=False)
+    _materialize_snapshot(snapshot, destination)
+    return action
 
 
-def _remove_if_owned(receipt: OwnershipReceipt, phase: str) -> bool:
-    """Remove a destination only while it still matches its claim receipt."""
-    try:
-        same_owner = _same_owner(receipt)
-    except FileNotFoundError:
-        return False
-    if not same_owner:
-        print(
-            "warning: ownership changed; skipped %s: %s"
-            % (phase, receipt.destination),
-            file=sys.stderr,
-        )
-        return False
-    try:
-        _remove_created(receipt.destination, receipt.mode)
-    except FileNotFoundError:
-        return False
-    return True
+def install_one(
+    source: Path, destination: Path, mode: str, dry_run: bool
+) -> str:
+    """Install one canonical payload, refusing to replace any destination."""
+    if mode not in ("copy", "symlink"):
+        raise ValueError("unsupported install mode: %s" % mode)
+    if _destination_exists(destination):
+        raise FileExistsError("destination already exists: %s" % destination)
+    snapshot = None
+    if mode == "copy" and not dry_run:
+        snapshot = _snapshot_payload(source)
+    return _install_one(source, destination, mode, dry_run, snapshot)
 
 
 def _canonical_source() -> Path:
@@ -193,23 +197,43 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print("error: destination already exists: %s" % destination, file=sys.stderr)
         return 2
 
-    created = []
+    installed = []
+    current_index = 0
     try:
-        for destination in destinations:
-            result = install_one(source, destination, args.mode, args.dry_run)
-            print(result.action)
-            if result.receipt is not None:
-                created.append(result.receipt)
+        snapshot = None
+        if args.mode == "copy" and not args.dry_run:
+            snapshot = _snapshot_payload(source)
+        for current_index, destination in enumerate(destinations):
+            action = _install_one(
+                source,
+                destination,
+                args.mode,
+                args.dry_run,
+                snapshot,
+            )
+            print(action)
+            if not args.dry_run:
+                installed.append(destination)
     except Exception as error:
-        for receipt in reversed(created):
-            try:
-                _remove_if_owned(receipt, "rollback")
-            except OSError as rollback_error:
-                print(
-                    "error: could not roll back %s: %s"
-                    % (receipt.destination, rollback_error),
-                    file=sys.stderr,
-                )
+        for destination in installed:
+            print(
+                "warning: installed/preserved: %s" % destination,
+                file=sys.stderr,
+            )
+        current = destinations[current_index]
+        if _destination_exists(current):
+            current_status = "partial-or-ownership-unknown/preserved"
+        else:
+            current_status = "failed/not installed"
+        print(
+            "warning: %s: %s" % (current_status, current),
+            file=sys.stderr,
+        )
+        for destination in destinations[current_index + 1 :]:
+            print(
+                "warning: not attempted: %s" % destination,
+                file=sys.stderr,
+            )
         print("error: %s" % error, file=sys.stderr)
         return 2
     return 0

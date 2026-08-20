@@ -1,3 +1,4 @@
+import builtins
 import hashlib
 import importlib.util
 import io
@@ -67,11 +68,8 @@ class InstallSkillTests(unittest.TestCase):
         # Catches copying repository files beyond the canonical skill payload.
         with tempfile.TemporaryDirectory() as temporary_directory:
             destination = Path(temporary_directory) / "installed"
-            result = self.installer.install_one(SOURCE, destination, "copy", False)
-            self.assertEqual("copy %s -> %s" % (SOURCE, destination), result.action)
-            self.assertIsNotNone(result.receipt)
-            self.assertEqual(destination, result.receipt.destination)
-            self.assertEqual("copy", result.receipt.mode)
+            action = self.installer.install_one(SOURCE, destination, "copy", False)
+            self.assertEqual("copy %s -> %s" % (SOURCE, destination), action)
             expected = sorted(
                 path.relative_to(SOURCE).as_posix()
                 for path in SOURCE.rglob("*")
@@ -111,16 +109,12 @@ class InstallSkillTests(unittest.TestCase):
         # Catches symlinks targeting a CWD-relative or noncanonical source.
         with tempfile.TemporaryDirectory() as temporary_directory:
             destination = Path(temporary_directory) / "installed"
-            result = self.installer.install_one(
+            action = self.installer.install_one(
                 SOURCE, destination, "symlink", False
             )
             self.assertEqual(
-                "symlink %s -> %s" % (SOURCE, destination), result.action
+                "symlink %s -> %s" % (SOURCE, destination), action
             )
-            self.assertIsNotNone(result.receipt)
-            self.assertEqual(destination, result.receipt.destination)
-            self.assertEqual("symlink", result.receipt.mode)
-            self.assertEqual(str(SOURCE.resolve()), result.receipt.symlink_target)
             self.assertTrue(destination.is_symlink())
             self.assertEqual(SOURCE.resolve(), destination.resolve())
 
@@ -129,9 +123,8 @@ class InstallSkillTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_home:
             home = Path(temporary_home)
             destination = self.installer.install_destinations("codex", home, None)[0]
-            result = self.installer.install_one(SOURCE, destination, "copy", True)
-            self.assertIn("copy", result.action)
-            self.assertIsNone(result.receipt)
+            action = self.installer.install_one(SOURCE, destination, "copy", True)
+            self.assertIn("copy", action)
             self.assertFalse((home / ".agents").exists())
             self.assertFalse(destination.exists())
 
@@ -214,8 +207,8 @@ class InstallSkillTests(unittest.TestCase):
                 "competitor", (destination / "sentinel.txt").read_text(encoding="utf-8")
             )
 
-    def test_all_rolls_back_only_destinations_created_by_current_run(self):
-        # Catches failed multi-host installs leaving partial installs or removing sentinels.
+    def test_all_preserves_prior_installations_after_later_failure(self):
+        # Catches a later host failure deleting earlier byte-identical installs.
         with tempfile.TemporaryDirectory() as temporary_home:
             home = Path(temporary_home)
             destinations = self.installer.install_destinations("all", home, None)
@@ -223,74 +216,234 @@ class InstallSkillTests(unittest.TestCase):
             sentinel_parent.mkdir(parents=True)
             sentinel = sentinel_parent / "keep.txt"
             sentinel.write_text("keep", encoding="utf-8")
-            original_install_one = self.installer.install_one
+            original_mkdir = Path.mkdir
 
-            def fail_on_dsh(source, destination, mode, dry_run):
-                if destination == destinations[2]:
+            def fail_third_claim(path, *args, **kwargs):
+                if path == destinations[2]:
                     raise RuntimeError("simulated failure")
-                return original_install_one(source, destination, mode, dry_run)
+                return original_mkdir(path, *args, **kwargs)
 
-            with mock.patch.object(self.installer, "install_one", side_effect=fail_on_dsh):
+            errors = io.StringIO()
+            with mock.patch.object(
+                Path, "mkdir", new=fail_third_claim
+            ), redirect_stderr(errors):
                 result = self.installer.main(
                     ["--host", "all", "--project", str(home)]
                 )
             self.assertEqual(2, result)
-            self.assertFalse(destinations[0].exists())
-            self.assertFalse(destinations[1].exists())
+            self.assertTrue(destinations[0].is_dir())
+            self.assertTrue(destinations[1].is_dir())
+            manifests = []
+            for destination in destinations[:2]:
+                manifests.append(
+                    sorted(
+                        (
+                            path.relative_to(destination).as_posix(),
+                            hashlib.sha256(path.read_bytes()).hexdigest(),
+                        )
+                        for path in destination.rglob("*")
+                        if path.is_file()
+                    )
+                )
+            self.assertEqual(manifests[0], manifests[1])
             self.assertEqual("keep", sentinel.read_text(encoding="utf-8"))
+            self.assertIn(
+                "warning: installed/preserved: %s" % destinations[0],
+                errors.getvalue(),
+            )
+            self.assertIn(
+                "warning: installed/preserved: %s" % destinations[1],
+                errors.getvalue(),
+            )
+            self.assertIn(
+                "warning: failed/not installed: %s" % destinations[2],
+                errors.getvalue(),
+            )
 
-    def test_all_copy_rollback_preserves_concurrent_replacement(self):
-        # Catches rollback deleting a competitor directory that replaced our claim.
+    def test_copy_claim_window_preserves_competitor_and_refuses_leaf_overwrite(self):
+        # Catches a pre-inspection competitor being mistaken for our copy claim.
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            source = root / "source"
+            source.mkdir()
+            (source / "sentinel.txt").write_bytes(b"installer")
+            destination = root / "installed"
+            original_mkdir = Path.mkdir
+            original_rmtree = shutil.rmtree
+
+            def replace_before_mkdir_returns(path, *args, **kwargs):
+                result = original_mkdir(path, *args, **kwargs)
+                if path == destination:
+                    original_rmtree(str(path))
+                    original_mkdir(path)
+                    (path / "sentinel.txt").write_bytes(b"competitor")
+                return result
+
+            with mock.patch.object(
+                Path, "mkdir", new=replace_before_mkdir_returns
+            ), mock.patch.object(
+                shutil,
+                "rmtree",
+                side_effect=AssertionError("installer must not delete destination"),
+            ), mock.patch.object(
+                Path,
+                "unlink",
+                side_effect=AssertionError("installer must not unlink destination"),
+            ):
+                with self.assertRaises(FileExistsError):
+                    self.installer.install_one(source, destination, "copy", False)
+
+            self.assertEqual(
+                b"competitor", (destination / "sentinel.txt").read_bytes()
+            )
+
+    def test_symlink_claim_window_preserves_competitor(self):
+        # Catches a pre-inspection competitor link being accepted or unlinked.
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            source = root / "source"
+            source.mkdir()
+            destination = root / "installed"
+            competitor_target = root / "competitor-target"
+            competitor_target.mkdir()
+            original_symlink_to = Path.symlink_to
+            original_unlink = Path.unlink
+
+            def replace_before_symlink_returns(path, target, *args, **kwargs):
+                result = original_symlink_to(path, target, *args, **kwargs)
+                if path == destination:
+                    original_unlink(path)
+                    original_symlink_to(
+                        path, competitor_target, target_is_directory=True
+                    )
+                return result
+
+            with mock.patch.object(
+                Path, "symlink_to", new=replace_before_symlink_returns
+            ), mock.patch.object(
+                Path,
+                "unlink",
+                side_effect=AssertionError("installer must not unlink destination"),
+            ), mock.patch.object(
+                shutil,
+                "rmtree",
+                side_effect=AssertionError("installer must not delete destination"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "unexpected target"):
+                    self.installer.install_one(
+                        source, destination, "symlink", False
+                    )
+
+            self.assertTrue(destination.is_symlink())
+            self.assertEqual(competitor_target.resolve(), destination.resolve())
+
+    def test_partial_copy_failure_preserves_destination_and_original_error(self):
+        # Catches partial cleanup deleting the claim or masking the copy error.
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            source = root / "source"
+            source.mkdir()
+            (source / "payload.txt").write_bytes(b"payload")
+            destination = root / "installed"
+            original_open = builtins.open
+
+            def fail_destination_open(file, mode="r", *args, **kwargs):
+                path = Path(file)
+                if path.parent == destination and mode in ("wb", "xb"):
+                    handle = original_open(file, mode, *args, **kwargs)
+                    handle.write(b"partial")
+                    handle.close()
+                    raise RuntimeError("copy failed")
+                return original_open(file, mode, *args, **kwargs)
+
+            with mock.patch.object(
+                builtins, "open", side_effect=fail_destination_open
+            ), mock.patch.object(
+                shutil,
+                "rmtree",
+                side_effect=AssertionError("installer must not delete destination"),
+            ), mock.patch.object(
+                Path,
+                "unlink",
+                side_effect=AssertionError("installer must not unlink destination"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "copy failed"):
+                    self.installer.install_one(source, destination, "copy", False)
+
+            self.assertTrue(destination.is_dir())
+            self.assertEqual(
+                b"partial", (destination / "payload.txt").read_bytes()
+            )
+
+    def test_all_copy_failure_preserves_prior_and_replaced_destinations(self):
+        # Catches all-host recovery deleting successful or replaced directories.
         with tempfile.TemporaryDirectory() as temporary_home:
             home = Path(temporary_home)
             destinations = self.installer.install_destinations("all", home, None)
-            original_install_one = self.installer.install_one
+            original_mkdir = Path.mkdir
+            original_rmtree = shutil.rmtree
 
-            def fail_on_dsh(source, destination, mode, dry_run):
-                if destination == destinations[2]:
-                    replace_with_directory(destinations[0])
+            def replace_first_and_fail_third(path, *args, **kwargs):
+                if path == destinations[2]:
+                    original_rmtree(str(destinations[0]))
+                    original_mkdir(destinations[0])
+                    (destinations[0] / "sentinel.txt").write_text(
+                        "competitor", encoding="utf-8"
+                    )
                     raise RuntimeError("later host failed")
-                return original_install_one(source, destination, mode, dry_run)
+                return original_mkdir(path, *args, **kwargs)
 
             errors = io.StringIO()
             with mock.patch.object(
-                self.installer, "install_one", side_effect=fail_on_dsh
+                Path, "mkdir", new=replace_first_and_fail_third
             ), redirect_stderr(errors):
                 result = self.installer.main(
                     ["--host", "all", "--project", str(home)]
                 )
 
             self.assertEqual(2, result)
-            self.assertTrue((destinations[0] / "sentinel.txt").is_file())
             self.assertEqual(
                 "competitor",
                 (destinations[0] / "sentinel.txt").read_text(encoding="utf-8"),
             )
-            self.assertFalse(destinations[1].exists())
+            self.assertTrue((destinations[1] / "SKILL.md").is_file())
             self.assertFalse(destinations[2].exists())
-            self.assertIn("ownership changed; skipped rollback", errors.getvalue())
-            self.assertIn(str(destinations[0]), errors.getvalue())
+            for destination in destinations[:2]:
+                self.assertIn(
+                    "warning: installed/preserved: %s" % destination,
+                    errors.getvalue(),
+                )
+            self.assertIn(
+                "warning: failed/not installed: %s" % destinations[2],
+                errors.getvalue(),
+            )
 
-    def test_all_symlink_rollback_preserves_concurrent_replacement(self):
-        # Catches rollback unlinking a competitor symlink that replaced our claim.
+    def test_all_symlink_failure_preserves_prior_and_replaced_destinations(self):
+        # Catches all-host recovery unlinking successful or replaced links.
         with tempfile.TemporaryDirectory() as temporary_home:
             home = Path(temporary_home)
             destinations = self.installer.install_destinations("all", home, None)
             competitor_target = home / "competitor-target"
             competitor_target.mkdir()
-            sentinel = competitor_target / "sentinel.txt"
-            sentinel.write_text("competitor", encoding="utf-8")
-            original_install_one = self.installer.install_one
+            original_symlink_to = Path.symlink_to
+            original_unlink = Path.unlink
 
-            def fail_on_dsh(source, destination, mode, dry_run):
-                if destination == destinations[2]:
-                    replace_with_symlink(destinations[0], competitor_target)
+            def replace_first_and_fail_third(path, target, *args, **kwargs):
+                if path == destinations[2]:
+                    original_unlink(destinations[0])
+                    original_symlink_to(
+                        destinations[0], competitor_target, target_is_directory=True
+                    )
                     raise RuntimeError("later host failed")
-                return original_install_one(source, destination, mode, dry_run)
+                return original_symlink_to(path, target, *args, **kwargs)
 
             errors = io.StringIO()
             with mock.patch.object(
-                self.installer, "install_one", side_effect=fail_on_dsh
+                Path, "symlink_to", new=replace_first_and_fail_third
+            ), mock.patch.object(
+                Path,
+                "unlink",
+                side_effect=AssertionError("installer must not unlink destination"),
             ), redirect_stderr(errors):
                 result = self.installer.main(
                     [
@@ -306,38 +459,131 @@ class InstallSkillTests(unittest.TestCase):
             self.assertEqual(2, result)
             self.assertTrue(destinations[0].is_symlink())
             self.assertEqual(competitor_target.resolve(), destinations[0].resolve())
-            self.assertEqual("competitor", sentinel.read_text(encoding="utf-8"))
-            self.assertFalse(destinations[1].exists())
-            self.assertFalse(destinations[1].is_symlink())
+            self.assertTrue(destinations[1].is_symlink())
+            self.assertEqual(SOURCE.resolve(), destinations[1].resolve())
             self.assertFalse(destinations[2].exists())
-            self.assertIn("ownership changed; skipped rollback", errors.getvalue())
-            self.assertIn(str(destinations[0]), errors.getvalue())
+            for destination in destinations[:2]:
+                self.assertIn(
+                    "warning: installed/preserved: %s" % destination,
+                    errors.getvalue(),
+                )
+            self.assertIn(
+                "warning: failed/not installed: %s" % destinations[2],
+                errors.getvalue(),
+            )
 
-    def test_partial_copy_cleanup_preserves_replacement_after_atomic_claim(self):
-        # Catches copy-failure cleanup deleting a competitor after our claim is lost.
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            destination = Path(temporary_directory) / "installed"
+    def test_all_partial_current_and_not_attempted_are_reported(self):
+        # Catches recovery deleting a partial path or omitting later path status.
+        with tempfile.TemporaryDirectory() as temporary_home:
+            home = Path(temporary_home)
+            destinations = self.installer.install_destinations("all", home, None)
+            original_open = builtins.open
 
-            def replace_after_claim(*args, **kwargs):
-                replace_with_directory(destination)
-                raise RuntimeError("copy failed")
+            def fail_second_destination_open(file, mode="r", *args, **kwargs):
+                path = Path(file)
+                if destinations[1] in path.parents and mode in ("wb", "xb"):
+                    handle = original_open(file, mode, *args, **kwargs)
+                    handle.write(b"partial")
+                    handle.close()
+                    raise RuntimeError("copy failed")
+                return original_open(file, mode, *args, **kwargs)
 
             errors = io.StringIO()
             with mock.patch.object(
-                shutil, "copytree", side_effect=replace_after_claim
+                builtins, "open", side_effect=fail_second_destination_open
             ), redirect_stderr(errors):
-                with self.assertRaisesRegex(RuntimeError, "copy failed"):
-                    self.installer.install_one(SOURCE, destination, "copy", False)
+                result = self.installer.main(
+                    ["--host", "all", "--project", str(home)]
+                )
 
-            self.assertTrue((destination / "sentinel.txt").is_file())
-            self.assertEqual(
-                "competitor",
-                (destination / "sentinel.txt").read_text(encoding="utf-8"),
+            self.assertEqual(2, result)
+            self.assertTrue(destinations[0].is_dir())
+            self.assertTrue(destinations[1].is_dir())
+            self.assertFalse(destinations[2].exists())
+            self.assertIn(
+                "warning: installed/preserved: %s" % destinations[0],
+                errors.getvalue(),
             )
             self.assertIn(
-                "ownership changed; skipped partial cleanup", errors.getvalue()
+                "warning: partial-or-ownership-unknown/preserved: %s"
+                % destinations[1],
+                errors.getvalue(),
             )
-            self.assertIn(str(destination), errors.getvalue())
+            self.assertIn(
+                "warning: not attempted: %s" % destinations[2],
+                errors.getvalue(),
+            )
+
+    def test_copy_snapshot_rejects_unsupported_type_before_destination_write(self):
+        # Catches unsupported source entries being discovered after the claim.
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("FIFO creation is unavailable")
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            source = root / "source"
+            source.mkdir()
+            (source / "SKILL.md").write_text("skill", encoding="utf-8")
+            os.mkfifo(str(source / "unsupported"))
+            destination = root / "project" / "installed"
+
+            with self.assertRaises(Exception) as error:
+                self.installer.install_one(source, destination, "copy", False)
+
+            self.assertFalse(destination.parent.exists())
+            self.assertIn("unsupported", str(error.exception).lower())
+
+    def test_copy_preserves_raw_bundled_symlink_target(self):
+        # Catches snapshot materialization resolving a bundled relative link.
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            source = root / "source"
+            source.mkdir()
+            target = source / "target"
+            target.mkdir()
+            (target / "payload.txt").write_text("payload", encoding="utf-8")
+            (source / "bundled-link").symlink_to(
+                "target", target_is_directory=True
+            )
+            destination = root / "installed"
+
+            self.installer.install_one(source, destination, "copy", False)
+
+            copied_link = destination / "bundled-link"
+            self.assertTrue(copied_link.is_symlink())
+            self.assertEqual("target", os.readlink(str(copied_link)))
+
+    def test_all_copy_uses_one_snapshot_before_first_claim(self):
+        # Catches later hosts rereading a source that changed after the first claim.
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            source = root / "source"
+            source.mkdir()
+            (source / "SKILL.md").write_text("skill", encoding="utf-8")
+            payload = source / "payload.txt"
+            payload.write_bytes(b"original")
+            project = root / "project"
+            destinations = self.installer.install_destinations(
+                "all", root / "unused-home", project
+            )
+            original_mkdir = Path.mkdir
+
+            def mutate_before_second_claim(path, *args, **kwargs):
+                if path == destinations[1]:
+                    payload.write_bytes(b"changed")
+                return original_mkdir(path, *args, **kwargs)
+
+            with mock.patch.object(
+                self.installer, "_canonical_source", return_value=source
+            ), mock.patch.object(Path, "mkdir", new=mutate_before_second_claim):
+                result = self.installer.main(
+                    ["--host", "all", "--project", str(project)]
+                )
+
+            self.assertEqual(0, result)
+            for destination in destinations:
+                self.assertEqual(
+                    b"original", (destination / "payload.txt").read_bytes()
+                )
 
     def test_invalid_mode_and_host_are_rejected(self):
         # Catches unsupported install selections being silently accepted.
