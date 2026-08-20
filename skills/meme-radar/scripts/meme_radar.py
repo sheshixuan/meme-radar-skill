@@ -60,10 +60,6 @@ def stamp(dt):
     return dt.strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def cn_now():
-    return datetime.now(timezone.utc) + timedelta(hours=8)
-
-
 def default_state_path(environ=None, home=None):
     env = os.environ if environ is None else environ
     explicit = env.get("MEME_RADAR_STATE")
