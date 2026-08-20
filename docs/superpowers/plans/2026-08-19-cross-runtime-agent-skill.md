@@ -20,7 +20,7 @@
 - Do not add position sizing, entry, stop-loss, guaranteed-return, or transaction-execution guidance.
 - Use `apply_patch` for content edits, preserve unrelated user changes, and never force-push.
 - Use fresh agents for behavioral evaluations so earlier task context does not bias the result.
-- If the user selects the recommended Subagent-Driven execution option, that choice also authorizes `superpowers:using-git-worktrees` to create branch `feature/cross-runtime-agent-skill` at the existing empty workspace `/Users/sheshixuan/Documents/Codex/2026-08-19-meme-rader-skill`. Make implementation commits there and integrate the verified branch into primary `main` only in Task 7. If the user selects Inline Execution, work on the current `main` checkout and skip only Task 7's feature-branch fast-forward step.
+- If the user selects the recommended Subagent-Driven execution option, that choice also authorizes `superpowers:using-git-worktrees` to create branch `feature/cross-runtime-agent-skill` at the existing empty workspace `/Users/sheshixuan/Documents/Codex/2026-08-19-meme-rader-skill`. Make implementation commits there and integrate the verified branch into primary `main` only in Task 8. If the user selects Inline Execution, work on the current `main` checkout and skip only Task 8's feature-branch fast-forward step.
 
 ## Plan Review Record
 
@@ -973,7 +973,143 @@ If verification exposes a defect, stop this task and add a new corrective task t
 
 ---
 
-## Task 7: Publish verified commits to GitHub and observe CI
+## Task 7: Include direct market-data links in human scan reports
+
+**Files:**
+
+- Modify: `tests/test_meme_radar.py`
+- Modify: `skills/meme-radar/scripts/meme_radar.py`
+
+**Interfaces:**
+
+- Consumes: enriched scan records with `url`, `chainId`, and `pairAddress` fields, plus the existing `cmd_scan(args)` human-table path.
+- Produces: `market_link(record) -> str`, returning a validated explicit HTTP(S) market URL, a constructed `https://dexscreener.com/<chainId>/<pairAddress>` fallback, or `""` when neither form is resolvable. The JSON result schema, exit statuses, risk tiers, sorting, and scanner command-line interface remain unchanged.
+
+- [ ] **Step 1: Add the failing human-rendering regression first**
+
+  In `tests/test_meme_radar.py`, add a control-flow test that invokes the real non-JSON `scan` command and mocks only the external DexScreener query. Pass `--delay 0` so no time mock is needed. Return two material candidates with distinct token addresses: one with a valid explicit `url`, and one with an empty `url` but valid `chainId` and `pairAddress`. Assert that each displayed token row contains exactly its own direct market-data URL and exactly one `https://` link:
+
+  ```python
+  def test_scan_human_output_prints_direct_market_link_for_each_displayed_candidate(self):
+      explicit = {
+          **BASIC_SCAN_PAIR,
+          "pairAddress": "explicit-pair",
+          "url": "https://dexscreener.com/bsc/explicit-pair",
+          "baseToken": {"address": "0xcat1", "name": "Cat One", "symbol": "CAT1"},
+      }
+      fallback = {
+          **BASIC_SCAN_PAIR,
+          "chainId": "solana",
+          "pairAddress": "fallback-pair",
+          "url": "",
+          "baseToken": {"address": "cat2", "name": "Cat Two", "symbol": "CAT2"},
+      }
+      with mock.patch.object(
+          MEME_RADAR, "http_json", return_value={"pairs": [explicit, fallback]}
+      ):
+          code, output = self.run_main(["scan", "--kw", "cat", "--delay", "0"])
+
+      self.assertEqual(0, code)
+      expected = {
+          "CAT1": "https://dexscreener.com/bsc/explicit-pair",
+          "CAT2": "https://dexscreener.com/solana/fallback-pair",
+      }
+      for symbol, link in expected.items():
+          row = next(line for line in output.splitlines() if symbol in line)
+          self.assertIn(link, row)
+          self.assertEqual(1, row.count("https://"))
+  ```
+
+  This test must exercise the real row-selection, sorting, risk-tier, and human-rendering control flow. Do not mock `market_link`, `enrich`, `evaluate`, or a table-rendering helper.
+
+- [ ] **Step 2: Run the focused test and record RED evidence**
+
+  Run:
+
+  ```bash
+  python3 -m unittest discover -s tests -p 'test_meme_radar.py' -v
+  ```
+
+  Expected before implementation: nonzero exit with `test_scan_human_output_prints_direct_market_link_for_each_displayed_candidate` failing because the current human table has no direct market-data link column/URL. Record the exact command, exit code, and failing assertion/output in the Task 7 implementer evidence before changing `meme_radar.py`. A failure caused by fixture filtering, schema rejection, or an unrelated exception is not valid RED evidence; correct the test until it fails only because the links are absent.
+
+- [ ] **Step 3: Add focused helper and incomplete-evidence cases**
+
+  Add tests for the pure link-resolution contract and the unresolved human-output branch:
+
+  ```python
+  def test_market_link_uses_valid_explicit_url_then_dexscreener_fallback(self):
+      self.assertEqual(
+          "https://market.example/pair/123",
+          MEME_RADAR.market_link(
+              {"url": "https://market.example/pair/123", "chainId": "bsc", "pairAddress": "fallback"}
+          ),
+      )
+      self.assertEqual(
+          "https://dexscreener.com/solana/pair%2Fwith%20space",
+          MEME_RADAR.market_link(
+              {"url": "not-a-valid-url", "chainId": "solana", "pairAddress": "pair/with space"}
+          ),
+      )
+      self.assertEqual("", MEME_RADAR.market_link({"url": "", "chainId": "", "pairAddress": ""}))
+  ```
+
+  Add a real human `scan` case whose provider record has no valid explicit URL and has an empty `pairAddress` while retaining a valid `chainId` and token address, so it reaches material-row rendering. Assert that the candidate is not silently rendered as a fully evidenced table row: the output must contain an explicit `证据不完整` warning naming the token/chain identity. Invoke the same fixture with `--json` and assert its existing `status`, `main`, risk-tier, and empty `url` fields remain unchanged. Mock only `http_json` and pass `--delay 0`.
+
+- [ ] **Step 4: Implement minimal link resolution and human presentation**
+
+  In `skills/meme-radar/scripts/meme_radar.py`, add a small module-level helper near the other scan-formatting helpers:
+
+  ```python
+  def market_link(record):
+      explicit = str(record.get("url") or "").strip()
+      parsed = urllib.parse.urlparse(explicit)
+      if parsed.scheme in ("http", "https") and parsed.netloc:
+          return explicit
+      chain = str(record.get("chainId") or "").strip()
+      pair = str(record.get("pairAddress") or "").strip()
+      if not chain or not pair:
+          return ""
+      return "https://dexscreener.com/%s/%s" % (
+          urllib.parse.quote(chain, safe=""),
+          urllib.parse.quote(pair, safe=""),
+      )
+  ```
+
+  In the non-JSON `cmd_scan(args)` table, add a clearly named market-evidence column. Call `market_link(r)` once per material row and print that direct URL in the same row so the mapping cannot be confused across candidates. Preserve the existing risk-tier, score, flags, timestamps, source/error text, sorting, and status behavior.
+
+  For a record where `market_link(r)` returns `""`, do not silently show it as fully evidenced. Render an explicit `证据不完整` marker/warning tied to that token and chain (or separate it from the evidenced rows), while retaining the record in the JSON result exactly as before. Do not fabricate a URL, substitute a token-address URL for the pair link, or change JSON fields to hide the missing evidence.
+
+- [ ] **Step 5: Run GREEN, compatibility, and release checks**
+
+  Run:
+
+  ```bash
+  python3 -m unittest discover -s tests -p 'test_meme_radar.py' -v
+  python3 -m unittest discover -s tests -v
+  python3 -m py_compile skills/meme-radar/scripts/meme_radar.py scripts/install_skill.py
+  rg -n 'whenToUse|when_to_use|<BASE>|\bweb_search\b|关注·轻仓|≤2%|止损' README.md skills/meme-radar scripts tests
+  git diff --check
+  git diff -- tests/test_meme_radar.py skills/meme-radar/scripts/meme_radar.py
+  ```
+
+  Expected: focused and full suites pass; compilation succeeds; the banned-pattern search has no unintended product matches; the diff changes only the two declared files; human scan rows have one mapped direct link when resolvable; unresolved evidence is explicit; JSON/status/risk-tier behavior remains compatible.
+
+- [ ] **Step 6: Commit the focused correction**
+
+  ```bash
+  git add tests/test_meme_radar.py skills/meme-radar/scripts/meme_radar.py
+  git diff --cached --check
+  git diff --cached --name-status
+  git commit -m "fix: include market links in scan reports"
+  ```
+
+  Required: the staged path list contains exactly the two Task 7 files. After this task passes independent specification and code-quality review, dispatch a fresh evaluator for `topic-to-token`, update and recommit the Task 6 evidence with the new SHA and direct-link output, rerun the Task 6 release gates, and only then proceed to Task 8 publication.
+
+---
+
+## Task 8: Publish verified commits to GitHub and observe CI
+
+Publication is blocked until Task 7 has passed independent review and the resumed Task 6 evidence records a fresh passing `topic-to-token` run with direct market-data links.
 
 **Files:**
 
