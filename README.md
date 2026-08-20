@@ -30,7 +30,15 @@ Choose one manual installation alternative for the destination appropriate to yo
 
 - Copy: `cp -R skills/meme-radar ~/.agents/skills/meme-radar`
 - Symlink for local development: `ln -s "$(pwd)/skills/meme-radar" ~/.agents/skills/meme-radar`
-- Repository installer: deferred to the next packaging task; this revision intentionally has no installer command.
+- Repository installer (copy is the default):
+
+  ```bash
+  python3 scripts/install_skill.py --host codex --dry-run
+  python3 scripts/install_skill.py --host claude --mode symlink --dry-run
+  python3 scripts/install_skill.py --host all --project "$PWD" --dry-run
+  ```
+
+  The installer resolves its bundled payload relative to its own file, so an absolute invocation such as `python3 /path/to/meme-radar-skill/scripts/install_skill.py --host all --dry-run` works from an unrelated current directory. Remove `--dry-run` only after reviewing the printed destinations; existing destinations, including broken symlinks, are never replaced.
 
 The copy and symlink examples use the Codex user destination. Substitute one of the documented Claude Code or DSH destinations when installing for those hosts.
 
