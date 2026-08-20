@@ -22,6 +22,24 @@
 - Use fresh agents for behavioral evaluations so earlier task context does not bias the result.
 - If the user selects the recommended Subagent-Driven execution option, that choice also authorizes `superpowers:using-git-worktrees` to create branch `feature/cross-runtime-agent-skill` at the existing empty workspace `/Users/sheshixuan/Documents/Codex/2026-08-19-meme-rader-skill`. Make implementation commits there and integrate the verified branch into primary `main` only in Task 7. If the user selects Inline Execution, work on the current `main` checkout and skip only Task 7's feature-branch fast-forward step.
 
+## Plan Review Record
+
+**Conclusion:** `glm-5.2` reviewed the draft on 2026-08-20. The overall architecture and TDD sequence remain approved after evidence checking; two recommendations were accepted and four findings were rejected because they contradicted current primary evidence or the checked-in source.
+
+**Accepted issues:**
+
+- Root-generated JSON ignore patterns were recursive and could also match `examples/reports/`; they are now root-anchored and covered by `git check-ignore --no-index` assertions.
+- The official `skills-ref` clone/setup path needed an explicit environment-unavailable branch; setup failure is now recorded without being confused with a schema rejection.
+
+**Evidence-checked findings not adopted:**
+
+- `actions/checkout@v7` and `actions/setup-python@v7` are current official releases, verified as `v7.0.1` and `v7.0.0` respectively; the plan keeps them. See the official [checkout v7.0.1 release](https://github.com/actions/checkout/releases/tag/v7.0.1) and [setup-python v7.0.0 release](https://github.com/actions/setup-python/releases/tag/v7.0.0).
+- The existing scanner already defines `reconfigure_out()`, so the planned `main()` call is not undefined.
+- The existing `evaluate()` already returns `(total, flags, tier)`, so the index-based compatibility test accurately preserves its public return contract.
+- `rg` is present in the execution environment and is the repository-search tool required by the working instructions; deterministic CI itself does not depend on `rg`.
+
+**Revisions made:** Anchor report ignore rules, add ignore-behavior tests, and separate reference-validator setup failure from actual schema failure. No source-code interface or Actions version was changed based on an unverified review assertion.
+
 ---
 
 ## Task 1: Establish the behavioral baseline and canonical skill contract
@@ -705,8 +723,22 @@
       self.assertTrue(ignore_path.is_file(), ".gitignore is missing")
       self.assertTrue(workflow_path.is_file(), "test workflow is missing")
       ignore = ignore_path.read_text(encoding="utf-8")
-      for expected in ("__pycache__/", "*.py[cod]", ".meme-radar-hot-state.json"):
+      for expected in (
+          "__pycache__/",
+          "*.py[cod]",
+          ".meme-radar-hot-state.json",
+          "/meme-radar-hot-*.json",
+          "/meme-radar-scan-*.json",
+      ):
           self.assertIn(expected, ignore)
+      self.assertEqual(0, subprocess.run(
+          ["git", "check-ignore", "--no-index", "-q", "meme-radar-scan-generated.json"],
+          cwd=str(ROOT),
+      ).returncode)
+      self.assertNotEqual(0, subprocess.run(
+          ["git", "check-ignore", "--no-index", "-q", "examples/reports/meme-radar-scan-20260817T153518Z.json"],
+          cwd=str(ROOT),
+      ).returncode)
       workflow = workflow_path.read_text(encoding="utf-8")
       self.assertIn("python -m unittest discover -s tests -v", workflow)
       self.assertIn("ubuntu-latest", workflow)
@@ -737,9 +769,11 @@
   htmlcov/
   .venv/
   .meme-radar-hot-state.json
-  meme-radar-hot-*.json
-  meme-radar-scan-*.json
+  /meme-radar-hot-*.json
+  /meme-radar-scan-*.json
   ```
+
+  The leading slash anchors generated-report ignores to the repository root, so tracked snapshots under `examples/reports/` are not matched.
 
   Create `.github/workflows/test.yml`:
 
@@ -826,36 +860,42 @@ If verification exposes a defect, stop this task and add a new corrective task t
 
 - [ ] **Step 3: Run the current Agent Skills reference validator in isolation**
 
-  The bundled Codex `quick_validate.py` is intentionally not used here because its allowed-field list predates the standard `compatibility` field. Clone the official Agent Skills reference repository into a temporary directory, record the validator commit, and run its `skills-ref` CLI without adding a project dependency:
+  The bundled Codex `quick_validate.py` is intentionally not used here because its allowed-field list predates the standard `compatibility` field. Clone the official Agent Skills reference repository into a temporary directory, record the validator commit, and run its `skills-ref` CLI without adding a project dependency. Separate environment setup failure from an actual schema rejection:
 
   ```bash
   feature_repo_root="$(git rev-parse --show-toplevel)"
   skills_ref_tmp_dir="$(mktemp -d)"
-  git clone --depth 1 https://github.com/agentskills/agentskills.git "$skills_ref_tmp_dir/agentskills"
-  git -C "$skills_ref_tmp_dir/agentskills" rev-parse HEAD
-  uv run --project "$skills_ref_tmp_dir/agentskills/skills-ref" skills-ref validate "$feature_repo_root/skills/meme-radar"
-  validator_status=$?
+  validation_state="environment_unavailable"
+  if git clone --depth 1 https://github.com/agentskills/agentskills.git "$skills_ref_tmp_dir/agentskills"; then
+    git -C "$skills_ref_tmp_dir/agentskills" rev-parse HEAD
+    if command -v uv >/dev/null 2>&1; then
+      if uv sync --project "$skills_ref_tmp_dir/agentskills/skills-ref"; then
+        if uv run --offline --project "$skills_ref_tmp_dir/agentskills/skills-ref" skills-ref validate "$feature_repo_root/skills/meme-radar"; then
+          validation_state="valid"
+        else
+          validation_state="schema_invalid"
+        fi
+      fi
+    else
+      if python3 -m venv "$skills_ref_tmp_dir/venv" && \
+         "$skills_ref_tmp_dir/venv/bin/python" -m pip install -e "$skills_ref_tmp_dir/agentskills/skills-ref"; then
+        if "$skills_ref_tmp_dir/venv/bin/skills-ref" validate "$feature_repo_root/skills/meme-radar"; then
+          validation_state="valid"
+        else
+          validation_state="schema_invalid"
+        fi
+      fi
+    fi
+  fi
   test -n "$skills_ref_tmp_dir" && test -d "$skills_ref_tmp_dir" && rm -rf "$skills_ref_tmp_dir"
-  test "$validator_status" -eq 0
+  if test "$validation_state" = "schema_invalid"; then
+    exit 1
+  elif test "$validation_state" = "environment_unavailable"; then
+    echo "warning: official skills-ref environment unavailable; record this output and deterministic contract-test result" >&2
+  fi
   ```
 
-  If `uv` is unavailable, use the cloned reference package in a temporary virtual environment. Do not add it or PyYAML to this project's runtime or test dependencies.
-
-  Exact fallback sequence:
-
-  ```bash
-  feature_repo_root="$(git rev-parse --show-toplevel)"
-  skills_ref_tmp_dir="$(mktemp -d)"
-  git clone --depth 1 https://github.com/agentskills/agentskills.git "$skills_ref_tmp_dir/agentskills"
-  python3 -m venv "$skills_ref_tmp_dir/venv"
-  "$skills_ref_tmp_dir/venv/bin/python" -m pip install -e "$skills_ref_tmp_dir/agentskills/skills-ref"
-  "$skills_ref_tmp_dir/venv/bin/skills-ref" validate "$feature_repo_root/skills/meme-radar"
-  validator_status=$?
-  test -n "$skills_ref_tmp_dir" && test -d "$skills_ref_tmp_dir" && rm -rf "$skills_ref_tmp_dir"
-  test "$validator_status" -eq 0
-  ```
-
-  Expected: `skills-ref` reports no validation problems. Treat a schema failure as a product defect; treat inability to clone/install the official reference package as an environment limitation and record the exact error plus the deterministic contract-test result.
+  Expected: `skills-ref` reports no validation problems. Treat `schema_invalid` as a product defect; treat inability to clone or prepare the official reference package as `environment_unavailable`, and record the exact terminal error plus the deterministic contract-test result in `tests/evals/after.md`. Do not add `skills-ref` or PyYAML to this project's dependencies.
 
 - [ ] **Step 4: Verify CLI and installer independence from CWD**
 
