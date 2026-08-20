@@ -196,3 +196,33 @@ class SkillContractTests(unittest.TestCase):
             "DSH invocation: `meme-radar`",
         ):
             self.assertIn(expected, readme)
+
+    def test_repository_has_deterministic_ci_and_ignores_runtime_state(self):
+        ignore_path = ROOT / ".gitignore"
+        workflow_path = ROOT / ".github/workflows/test.yml"
+        self.assertTrue(ignore_path.is_file(), ".gitignore is missing")
+        self.assertTrue(workflow_path.is_file(), "test workflow is missing")
+        ignore = ignore_path.read_text(encoding="utf-8")
+        for expected in (
+            "__pycache__/",
+            "*.py[cod]",
+            ".meme-radar-hot-state.json",
+            "/meme-radar-hot-*.json",
+            "/meme-radar-scan-*.json",
+        ):
+            self.assertIn(expected, ignore)
+        self.assertEqual(0, subprocess.run(
+            ["git", "check-ignore", "--no-index", "-q", "meme-radar-scan-generated.json"],
+            cwd=str(ROOT),
+        ).returncode)
+        self.assertNotEqual(0, subprocess.run(
+            ["git", "check-ignore", "--no-index", "-q", "examples/reports/meme-radar-scan-20260817T153518Z.json"],
+            cwd=str(ROOT),
+        ).returncode)
+        workflow = workflow_path.read_text(encoding="utf-8")
+        self.assertIn("python -m unittest discover -s tests -v", workflow)
+        self.assertIn("ubuntu-latest", workflow)
+        self.assertIn("macos-latest", workflow)
+        self.assertIn("contents: read", workflow)
+        self.assertIn("actions/checkout@v7", workflow)
+        self.assertIn("actions/setup-python@v7", workflow)

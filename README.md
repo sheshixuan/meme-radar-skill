@@ -59,6 +59,15 @@ For every result, preserve capture timestamps, source successes and failures, an
 
 风险提示：结果仅用于市场信息侦察，不是个性化投资建议。决策前须独立核验合约地址、持有人分布、可卖出性与流动性；本工具不会执行交易。
 
+## Troubleshooting and maintenance
+
+- Use Python 3.9 or newer. `hot` and `scan` need outbound HTTPS access to the documented public trend and market-data endpoints; a firewall, proxy, or unavailable source can produce a partial or unavailable result.
+- Hot-list state defaults to `$XDG_STATE_HOME/meme-radar/hot-state.json`, or `~/.local/state/meme-radar/hot-state.json` when `XDG_STATE_HOME` is unset. Set `MEME_RADAR_STATE` to override that location; pass `--state none` to disable state reads and writes.
+- Exit code `0` means the request completed (including a partial-source result); exit code `2` means the request was invalid or required sources were unavailable.
+- For upgrades, a copied installation must be copied to a new destination or removed first; a symlink follows the repository immediately. The installer refuses to overwrite existing destinations, including broken symlinks, so review its dry-run before changing an installation.
+- Run the local suite with `python3 -m unittest discover -s tests -v`.
+- Files under `examples/reports/` are historical snapshots, not live market evidence; their timestamps and raw observations are preserved for archival examples.
+
 ## Compatibility
 
 Codex and Claude Code receive runtime discovery smoke tests. DSH receives byte-identical layout and contract validation because no DSH client executable is installed on this machine.

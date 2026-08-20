@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.coverage
+htmlcov/
+.venv/
+.meme-radar-hot-state.json
+/meme-radar-hot-*.json
+/meme-radar-scan-*.json
