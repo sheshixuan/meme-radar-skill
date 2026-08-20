@@ -261,6 +261,62 @@ class MemeRadarTests(unittest.TestCase):
             MEME_RADAR.market_link({"url": "", "chainId": "", "pairAddress": ""}),
         )
 
+    def test_market_link_falls_back_when_explicit_url_has_malformed_authority(self):
+        # Catches a malformed explicit authority raising instead of using pair evidence.
+        self.assertEqual(
+            "https://dexscreener.com/bsc/fallback",
+            MEME_RADAR.market_link(
+                {
+                    "url": "http://[invalid",
+                    "chainId": "bsc",
+                    "pairAddress": "fallback",
+                }
+            ),
+        )
+
+    def test_scan_human_output_rejects_unsafe_urls_without_breaking_table(self):
+        # Catches unsafe provider URLs crashing rendering or injecting Markdown rows/cells.
+        cases = (
+            ("BADBRACKET", "http://[invalid", "malformed-pair"),
+            (
+                "BADTABLE",
+                "https://market.example/pair\n| forged | evidence |",
+                "injected-pair",
+            ),
+        )
+        for symbol, explicit_url, pair_address in cases:
+            with self.subTest(symbol=symbol):
+                unsafe = {
+                    **BASIC_SCAN_PAIR,
+                    "pairAddress": pair_address,
+                    "url": explicit_url,
+                    "baseToken": {
+                        "address": "0x" + symbol.lower(),
+                        "name": "Cat " + symbol,
+                        "symbol": symbol,
+                    },
+                }
+                with mock.patch.object(
+                    MEME_RADAR, "http_json", return_value={"pairs": [unsafe]}
+                ):
+                    code, output = self.run_main(
+                        ["scan", "--kw", "cat", "--delay", "0"]
+                    )
+
+                self.assertEqual(0, code)
+                candidate_rows = [
+                    line for line in output.splitlines() if symbol in line
+                ]
+                self.assertEqual(1, len(candidate_rows))
+                row = candidate_rows[0]
+                self.assertIn(
+                    "https://dexscreener.com/bsc/" + pair_address,
+                    row,
+                )
+                self.assertEqual(16, row.count("|"))
+                self.assertEqual(15, len(row[1:-1].split("|")))
+                self.assertNotIn("forged", output)
+
     def test_scan_marks_unresolved_market_evidence_without_changing_json_result(self):
         # Catches missing pair evidence being presented as complete or hidden from JSON.
         unresolved = {

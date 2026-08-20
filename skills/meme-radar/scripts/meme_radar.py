@@ -595,8 +595,27 @@ def short_addr(a):
 
 def market_link(record):
     explicit = str(record.get("url") or "").strip()
-    parsed = urllib.parse.urlparse(explicit)
-    if parsed.scheme in ("http", "https") and parsed.netloc:
+    unsafe = any(
+        ch.isspace()
+        or unicodedata.category(ch).startswith("C")
+        or ch in "|<>\"{}\\^`"
+        for ch in explicit
+    )
+    parsed = None
+    host = None
+    if explicit and not unsafe:
+        try:
+            parsed = urllib.parse.urlparse(explicit)
+            host = parsed.hostname
+            parsed.port
+        except ValueError:
+            parsed = None
+    if (
+        parsed is not None
+        and parsed.scheme in ("http", "https")
+        and parsed.netloc
+        and host
+    ):
         return explicit
     chain = str(record.get("chainId") or "").strip()
     pair = str(record.get("pairAddress") or "").strip()
