@@ -20,7 +20,7 @@
 - Do not add position sizing, entry, stop-loss, guaranteed-return, or transaction-execution guidance.
 - Use `apply_patch` for content edits, preserve unrelated user changes, and never force-push.
 - Use fresh agents for behavioral evaluations so earlier task context does not bias the result.
-- If the user selects the recommended Subagent-Driven execution option, that choice also authorizes `superpowers:using-git-worktrees` to create branch `feature/cross-runtime-agent-skill` at the existing empty workspace `/Users/sheshixuan/Documents/Codex/2026-08-19-meme-rader-skill`. Make implementation commits there and integrate the verified branch into primary `main` only in Task 8. If the user selects Inline Execution, work on the current `main` checkout and skip only Task 8's feature-branch fast-forward step.
+- If the user selects the recommended Subagent-Driven execution option, that choice also authorizes `superpowers:using-git-worktrees` to create branch `feature/cross-runtime-agent-skill` at the existing empty workspace `/Users/sheshixuan/Documents/Codex/2026-08-19-meme-rader-skill`. Make implementation commits there and integrate the verified branch into primary `main` only in Task 11. If the user selects Inline Execution, work on the current `main` checkout and skip only Task 11's feature-branch fast-forward step.
 
 ## Plan Review Record
 
@@ -1103,13 +1103,400 @@ If verification exposes a defect, stop this task and add a new corrective task t
   git commit -m "fix: include market links in scan reports"
   ```
 
-  Required: the staged path list contains exactly the two Task 7 files. After this task passes independent specification and code-quality review, dispatch a fresh evaluator for `topic-to-token`, update and recommit the Task 6 evidence with the new SHA and direct-link output, rerun the Task 6 release gates, and only then proceed to Task 8 publication.
+  Required: the staged path list contains exactly the two Task 7 files. After this task passes independent specification and code-quality review, dispatch a fresh evaluator for `topic-to-token`, update and recommit the Task 6 evidence with the new SHA and direct-link output, and rerun the Task 6 release gates. That evidence refresh is an input to Task 8 hardening; publication remains blocked until Task 10 approval and occurs only in Task 11.
 
 ---
 
-## Task 8: Publish verified commits to GitHub and observe CI
+## Task 8: Preserve installer rollback ownership under concurrent replacement
 
-Publication is blocked until Task 7 has passed independent review and the resumed Task 6 evidence records a fresh passing `topic-to-token` run with direct market-data links.
+**Files:**
+
+- Modify: `tests/test_install_skill.py`
+- Modify: `scripts/install_skill.py`
+
+**Interfaces:**
+
+- Consumes: the existing atomic directory/symlink claims in `install_one()` and reverse-order multi-host rollback in `main()`.
+- Produces: an immutable ownership receipt captured immediately after each successful atomic claim. The receipt records destination, install mode, `lstat` device/inode/file type, and the raw symlink target when applicable. Both partial-copy cleanup and multi-host rollback remove a destination only while its current identity still matches that receipt.
+
+- [ ] **Step 1: Add failing concurrent-replacement regressions first**
+
+  In `tests/test_install_skill.py`, import `shutil` and `redirect_stderr`, then add these three real control-flow tests without mocking the ownership helper that Task 8 will add:
+
+  1. `test_all_copy_rollback_preserves_concurrent_replacement`: run `main(["--host", "all", "--project", temporary_home])`. Allow the first two copy destinations to succeed; immediately before the third host raises `RuntimeError("later host failed")`, replace the first destination with a newly created competitor directory containing `sentinel.txt`. Assert exit `2`, competitor sentinel preserved, the still-owned second destination removed, third destination absent, and stderr contains `ownership changed; skipped rollback` plus the first path.
+  2. `test_all_symlink_rollback_preserves_concurrent_replacement`: repeat with `--mode symlink`; replace the first installed link with a competitor link pointing to a distinct competitor target before the third host fails. Assert exit `2`, the competitor link and target survive, the still-owned second link is removed, and stderr names the skipped ownership-changed rollback.
+  3. `test_partial_copy_cleanup_preserves_replacement_after_atomic_claim`: patch `shutil.copytree` so that, after `install_one()` has atomically created the destination directory, it removes that claimed directory, creates a competitor directory/sentinel at the same path, and raises `RuntimeError("copy failed")`. Assert the exception is propagated, the competitor survives, and stderr reports `ownership changed; skipped partial cleanup`.
+
+  Use concrete replacement helpers in the test file:
+
+  ```python
+  def replace_with_directory(path, text="competitor"):
+      if path.is_symlink():
+          path.unlink()
+      elif path.exists():
+          shutil.rmtree(str(path))
+      path.mkdir(parents=True)
+      (path / "sentinel.txt").write_text(text, encoding="utf-8")
+
+  def replace_with_symlink(path, target):
+      if path.is_symlink():
+          path.unlink()
+      elif path.exists():
+          shutil.rmtree(str(path))
+      path.symlink_to(target, target_is_directory=True)
+  ```
+
+  Keep every destination and competitor target under `TemporaryDirectory`; never use a real host path.
+
+- [ ] **Step 2: Run and record exact RED evidence**
+
+  Run:
+
+  ```bash
+  python3 -m unittest discover -s tests -p 'test_install_skill.py' -v
+  ```
+
+  Expected before implementation: nonzero exit with all three new tests failing because current cleanup removes the replacement or fails to emit an ownership-change warning. Record the exact command, exit code, and each failing assertion/output in Task 8 implementer evidence. A failure caused by a broken fixture, a real user path, or an exception before the atomic claim is not valid RED; correct the test until each failure proves the ownership bug.
+
+- [ ] **Step 3: Implement immutable claim receipts and guarded cleanup**
+
+  In `scripts/install_skill.py`, use only Python 3.9 standard-library APIs (`os.lstat`, `os.readlink`, `stat.S_IFMT`, and `typing.NamedTuple`) and define the receipt explicitly:
+
+  ```python
+  class OwnershipReceipt(NamedTuple):
+      destination: Path
+      mode: str
+      device: int
+      inode: int
+      file_type: int
+      symlink_target: Optional[str]
+
+
+  class InstallResult(NamedTuple):
+      action: str
+      receipt: Optional[OwnershipReceipt]
+  ```
+
+  Capture the receipt immediately after `destination.mkdir(exist_ok=False)` for copy mode and immediately after `destination.symlink_to(...)` for symlink mode. Dry-run returns the unchanged action text with `receipt=None`; non-dry-run returns the same action text plus the receipt. Update `main()` to print only `result.action` and retain successful receipts for reverse-order rollback.
+
+  Update existing direct `install_one()` assertions to inspect `result.action`/`result.receipt` while preserving their original action-string expectations; do not weaken any prior no-clobber or destination-content assertion.
+
+  Add `_same_owner(receipt)` that uses `os.lstat` without following symlinks and compares device, inode, file type, and, for symlinks, the raw `os.readlink` target. Add `_remove_if_owned(receipt, phase) -> bool`: if identity matches, call the existing mode-appropriate removal; if missing, return cleanly; if identity differs, print exactly `warning: ownership changed; skipped <phase>: <destination>` to stderr and leave the path untouched.
+
+  Use `_remove_if_owned(receipt, "partial cleanup")` in the copy exception path and `_remove_if_owned(receipt, "rollback")` in `main()`. Continue rolling back other receipts after one receipt changed ownership, so still-owned destinations are removed. If receipt capture itself loses the claim to a competitor, do not delete the unknown path; report the ownership change and fail the installation.
+
+- [ ] **Step 4: Verify GREEN and existing installer contracts**
+
+  Run:
+
+  ```bash
+  python3 -m unittest discover -s tests -p 'test_install_skill.py' -v
+  PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+  PYTHONPYCACHEPREFIX="$compile_cache_dir" python3 -m py_compile scripts/install_skill.py
+  git diff --check
+  rg -n 'whenToUse|when_to_use|<BASE>|\bweb_search\b|关注·轻仓|≤2%|止损' README.md skills/meme-radar scripts tests
+  git diff -- tests/test_install_skill.py scripts/install_skill.py
+  ```
+
+  Expected: all concurrent-replacement and existing installer tests pass; dry-run/action strings, preflight no-clobber, byte-identical payloads, CWD independence, and rollback of still-owned paths remain unchanged; compilation and the full suite pass; only the two declared files differ.
+
+  Record the residual limitation honestly: identity verification followed by path deletion still has a narrow TOCTOU window because portable Python 3.9 does not offer a cross-platform, directory-handle-relative recursive removal primitive. Do not add platform-specific unsafe APIs or claim the receipt eliminates every filesystem race.
+
+- [ ] **Step 5: Commit and independently review installer hardening**
+
+  ```bash
+  git add tests/test_install_skill.py scripts/install_skill.py
+  git diff --cached --check
+  git diff --cached --name-status
+  git commit -m "fix: preserve concurrent installer replacements"
+  ```
+
+  Required: the staged list contains exactly the two Task 8 files. Dispatch independent specification and code-quality review; do not start Task 9 until the ownership receipt, all three race regressions, warning behavior, retained compatibility, and residual-TOCTOU disclosure are approved.
+
+---
+
+## Task 9: Harden scanner input, evidence, provenance, and shipped examples
+
+**Files:**
+
+- Modify: `tests/test_meme_radar.py`
+- Modify: `skills/meme-radar/scripts/meme_radar.py`
+- Modify: `tests/test_skill_contract.py`
+- Modify: `README.md`
+- Modify: `examples/reports/demo-report-20260817.md`
+
+**Interfaces:**
+
+- Consumes: public `hot`/`scan` CLI, existing enriched scan records, risk-tier evaluation, state persistence, JSON result dictionaries, historical JSON snapshots, and README installation guidance.
+- Produces: validated provider/state structures; finite argparse values; strict RFC-compatible JSON serialization; centralized Markdown-cell rendering; backward-compatible `marketLink` and `evidenceStatus` record fields; evidence-aware final tiers; explicit DexScreener provenance; and link-backed, non-authenticating shipped examples.
+
+- [ ] **Step 1: Add failing nested-provider schema tests**
+
+  Add `test_scan_rejects_nested_schema_before_completed_or_raw_counts` in `tests/test_meme_radar.py`. Iterate subtests covering truthy and falsy wrong types for `baseToken`, `liquidity`, `volume`, `txns`, and `txns.h24`; list/dict/bool values for identity and scalar fields; an unhashable list `chainId`; an unhashable/list token address; and invalid optional strings such as list-valued `dexId`, `pairAddress`, or `url`.
+
+  Required contract per invalid query:
+
+  ```python
+  self.assertEqual(2, code)
+  self.assertEqual("source_unavailable", result["status"])
+  self.assertEqual(0, result["raw_pairs"])
+  self.assertEqual([], result["sources_ok"])
+  self.assertTrue(result["sources_failed"])
+  self.assertIn("invalid schema", result["errors"][0])
+  ```
+
+  Validate every pair before appending the keyword to `completed`, incrementing raw counts, hashing identity, or calling `enrich`. Keep the existing `pairs: []` and `pairs: null` success regressions. For mixed queries, assert one valid query plus one schema-invalid query yields `partial`, retains the query-specific error, and never counts the invalid pair.
+
+- [ ] **Step 2: Add failing finite-argument and strict-JSON tests**
+
+  Add `test_scan_numeric_arguments_reject_nonfinite_and_invalid_ranges` with these invalid cases: `nan`, `inf`, and `-inf` for every numeric scan flag; negative `--min-liq`, `--min-mcap`, `--max-age-hours`, and `--delay`; and zero/negative `--timeout`. Capture argparse stderr and assert `SystemExit(2)` with no traceback. Assert valid zero is accepted for minimum liquidity, minimum market cap, maximum age, and delay; timeout must remain finite and strictly positive.
+
+  Add strict serialization regressions for JSON stdout and `atomic_write_json`: use a `parse_constant` callback that raises if `NaN`/`Infinity` appears, assert successful output round-trips through strict `json.loads`, and inject an invariant-violating nonfinite value to prove serialization fails through a controlled error/exit path without a traceback or a replaced destination file.
+
+  Implement concrete argparse factories:
+
+  ```python
+  def finite_nonnegative(value):
+      number = float(value)
+      if not math.isfinite(number) or number < 0:
+          raise argparse.ArgumentTypeError("must be finite and >= 0")
+      return number
+
+  def finite_positive(value):
+      number = float(value)
+      if not math.isfinite(number) or number <= 0:
+          raise argparse.ArgumentTypeError("must be finite and > 0")
+      return number
+  ```
+
+  Use `json.dumps(..., allow_nan=False)` for stdout and the text written atomically. Convert serialization `ValueError` into a concise stderr error and exit `2`; never leave a partial file or traceback.
+
+- [ ] **Step 3: Add failing state-validation tests**
+
+  Add `test_invalid_parseable_state_warns_and_is_replaced_only_after_source_success`. Cover non-object top level, non-object/missing `items`, non-string item keys, non-object entries, and invalid/nonfinite `rank` or `heat` shapes. An invalid-but-parseable state must be treated as unavailable history, emit an explicit stderr warning naming the state path, and never crash ranking.
+
+  Run the same invalid state through two branches:
+
+  - total source failure: exit `2`, original state bytes unchanged;
+  - successful source result: exit `0`, invalid state replaced atomically by a validated state snapshot.
+
+  Add `validate_state(payload) -> bool` and make `load_state()` return `None` after warning when validation fails. Require a mapping top level, an `items` mapping, string normalized keys, mapping entries, finite numeric `rank > 0`, and finite numeric `heat >= 0`; reject booleans as numeric values.
+
+- [ ] **Step 4: Add failing Markdown-injection and evidence-tier tests**
+
+  Add a pure `markdown_cell(value)` matrix plus a real non-JSON `scan` regression. Inject line breaks, repeated whitespace, C0/C1 controls, bidi controls, pipes, backslashes, angle brackets, brackets, and backticks into every rendered string source: query keyword, token name/symbol/address, chain, DEX, flags, tier, and evidence. Keep raw provider values unchanged in JSON, but assert the candidate renders as one Markdown data row with exactly 15 columns, one mapped safe link, no extra forged line/header, and none of the injected controls or raw table delimiters inside a cell.
+
+  Implement one centralized renderer that:
+
+  ```text
+  collapses all Unicode whitespace and line breaks to one ASCII space
+  removes C0/C1 and bidi-format controls
+  encodes backslash, pipe, angle bracket, bracket, and backtick characters as inert entities
+  returns "-" only when the normalized cell is empty
+  ```
+
+  Route every human table cell through it, including joined flags, tier, and evidence. Keep the table at 15 columns and compose the token cell from sanitized token name, symbol, and address so injected token-name content is exercised rather than silently skipped. Do not mutate the result dictionary merely to make Markdown safe.
+
+  Add `test_missing_market_link_caps_high_tier_and_preserves_raw_score`: a record that otherwise scores `高优先级尽调` but has neither a safe explicit nor fallback link must retain its numeric score, gain `marketLink: ""` and `evidenceStatus: "incomplete"`, render the existing explicit incomplete marker, and finish at `观察`. Existing `回避`/`回避(红旗)` outcomes must never be upgraded. A linked high-score record gains `evidenceStatus: "complete"` and keeps `高优先级尽调`.
+
+- [ ] **Step 5: Add failing provenance tests for full, partial, and total scan outcomes**
+
+  Add three JSON/text paired cases:
+
+  1. full success: `sources_ok == ["DexScreener"]`, `sources_failed == []`, and human output says `数据源成功: DexScreener`;
+  2. one valid and one failed query: status `partial`, `sources_ok == ["DexScreener"]`, `sources_failed` names DexScreener and the failed keyword/error, legacy `errors` retains the query-specific error, and human output names both success and failure;
+  3. all queries failed/schema-invalid: status `source_unavailable`, `sources_ok == []`, all query-specific failures retained, and human output explicitly names DexScreener as unavailable.
+
+  Add `sources_ok` and `sources_failed` without removing or renaming existing JSON fields. Name provenance in human zero-match, matched, partial, and total-outage branches before any early return.
+
+- [ ] **Step 6: Run and record scanner RED evidence**
+
+  Run:
+
+  ```bash
+  python3 -m unittest discover -s tests -p 'test_meme_radar.py' -v
+  ```
+
+  Expected before implementation: nonzero exit, with each new schema, numeric, state, Markdown, evidence-tier, strict-JSON, and provenance test failing for its intended missing boundary. Record the exact command, exit code, and first relevant assertion/exception for every new test group. Fix test fixtures that fail before the target control flow; do not accept an unrelated crash as RED evidence.
+
+- [ ] **Step 7: Implement scanner boundaries and commit the product/test unit**
+
+  In `skills/meme-radar/scripts/meme_radar.py`:
+
+  - validate complete pair structure and scalar/identity types before accounting;
+  - distinguish valid empty results from invalid schema/source failure;
+  - wire finite argparse validators to all five scan numeric options;
+  - serialize stdout and atomic persistence with `allow_nan=False` and controlled errors;
+  - validate loaded state and warn on parseable invalid history;
+  - sanitize every human Markdown cell centrally;
+  - compute `marketLink`/`evidenceStatus` before final tier assignment, cap missing-link high tiers at `观察`, retain raw score, and preserve conservative tiers;
+  - add explicit DexScreener `sources_ok`/`sources_failed` provenance while retaining query-specific `errors`.
+
+  Preserve public commands, valid-zero versus outage semantics, raw provider observations, the complete safety notice, standard-library-only operation, and Python 3.9 compatibility.
+
+  Run:
+
+  ```bash
+  python3 -m unittest discover -s tests -p 'test_meme_radar.py' -v
+  PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+  PYTHONPYCACHEPREFIX="$compile_cache_dir" python3 -m py_compile skills/meme-radar/scripts/meme_radar.py
+  git diff --check
+  git diff -- tests/test_meme_radar.py skills/meme-radar/scripts/meme_radar.py
+  git add tests/test_meme_radar.py skills/meme-radar/scripts/meme_radar.py
+  git diff --cached --check
+  git diff --cached --name-status
+  git commit -m "fix: harden scanner evidence boundaries"
+  ```
+
+  Required: focused/full tests and compilation pass; strict JSON probes reject non-standard constants; staged paths are exactly the scanner and its test; compile caches are disposable and cleaned.
+
+- [ ] **Step 8: Add failing docs/sample contract tests**
+
+  In `tests/test_skill_contract.py`, add assertions that:
+
+  - every data row in `examples/reports/demo-report-20260817.md` has a final market-evidence cell containing the exact `url` from the corresponding preserved JSON snapshot or the literal incomplete-evidence marker when no snapshot link exists;
+  - the demo never calls a same-name candidate `疑似正主` and never states a causal `爆点→发币` conclusion; it explicitly says no official topic-to-contract link was verified;
+  - the archive glob points to `examples/reports/meme-radar-scan-20260817T*.json`;
+  - README copy and symlink examples create destination parents first, use a user-supplied absolute repository root as the source, and contain no `$(pwd)` or bare CWD-relative `skills/meme-radar` source.
+
+  Build the sample-link expectation by loading the checked-in JSON snapshots in the test; do not make a network call or hard-code a link that is absent from the preserved observations.
+
+- [ ] **Step 9: Run docs RED, update README/demo, and commit separately**
+
+  Run before editing docs:
+
+  ```bash
+  python3 -m unittest discover -s tests -p 'test_skill_contract.py' -v
+  ```
+
+  Expected RED: failures for missing demo evidence column/links, overstated authenticity/causality, obsolete archive path, and fragile manual install examples. Record exact failing assertions.
+
+  Update `examples/reports/demo-report-20260817.md` by adding one evidence column per row. Copy URLs only from the preserved JSON snapshots; where no exact preserved row/link can be resolved, print an explicit incomplete-evidence marker. Rewrite the first analysis item as same-name market candidates with **no verified official topic-to-contract connection**. Preserve timestamps and raw market observations. Fix the archive path to `examples/reports/`.
+
+  Replace README manual examples with explicit-root commands in this form for each documented host/destination:
+
+  ```bash
+  repo_root=/absolute/path/to/meme-radar-skill
+  mkdir -p "$HOME/.agents/skills"
+  cp -R "$repo_root/skills/meme-radar" "$HOME/.agents/skills/meme-radar"
+  # Or, after confirming the destination is absent:
+  ln -s "$repo_root/skills/meme-radar" "$HOME/.agents/skills/meme-radar"
+  ```
+
+  Do not assume destination parents exist, do not use `$(pwd)`, and do not weaken the installer's no-overwrite guidance.
+
+  Then run and commit:
+
+  ```bash
+  python3 -m unittest discover -s tests -p 'test_skill_contract.py' -v
+  PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+  python3 -m json.tool examples/reports/meme-radar-scan-20260817T153518Z.json >/dev/null
+  python3 -m json.tool examples/reports/meme-radar-scan-20260817T153526Z.json >/dev/null
+  python3 -m json.tool examples/reports/meme-radar-scan-20260817T153534Z.json >/dev/null
+  rg -n '疑似正主|爆点→发币|reports/meme-radar|\$\(pwd\)' README.md examples/reports tests
+  rg -n 'whenToUse|when_to_use|<BASE>|\bweb_search\b|关注·轻仓|≤2%|止损' README.md skills/meme-radar scripts tests
+  git diff --check
+  git diff -- tests/test_skill_contract.py README.md examples/reports/demo-report-20260817.md
+  git add tests/test_skill_contract.py README.md examples/reports/demo-report-20260817.md
+  git diff --cached --check
+  git diff --cached --name-status
+  git commit -m "docs: align installation and evidence examples"
+  ```
+
+  Required: the first targeted search has no unintended stale framing/path/manual-install match; the three JSON snapshots stay valid and retain raw observations; staged paths are exactly the three docs/contract files.
+
+- [ ] **Step 10: Run final Task 9 gates and independent review**
+
+  Run:
+
+  ```bash
+  python3 -m unittest discover -s tests -p 'test_meme_radar.py' -v
+  python3 -m unittest discover -s tests -p 'test_skill_contract.py' -v
+  PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+  PYTHONPYCACHEPREFIX="$compile_cache_dir" python3 -m py_compile skills/meme-radar/scripts/meme_radar.py scripts/install_skill.py
+  git diff --check
+  git status --short --branch
+  ```
+
+  Require independent specification and code-quality approval of all seven scanner/evidence/demo Important findings and both Minor documentation findings. Do not begin Task 10 until nested schema, numeric/JSON, state, Markdown, evidence-tier, provenance, historical framing/link/path, and README installation behavior all have direct passing regressions and no new Critical/Important issue.
+
+---
+
+## Task 10: Refresh hardened release evidence and repeat whole-branch review
+
+**Files:**
+
+- Modify: `tests/evals/after.md`
+
+- [ ] **Step 1: Run a fresh topic evaluator at the exact hardened product SHA**
+
+  After Tasks 8 and 9 pass independent review, record the exact clean product SHA and dispatch a fresh `topic-to-token` evaluator using the verbatim scenario prompt. Resolve the scanner from the concrete loaded canonical `SKILL.md` and run from an unrelated disposable CWD with no `--out` or wallet/transaction action.
+
+  Require actual human-output evidence for:
+
+  - UTC/Beijing timestamps and explicit successful/failed source provenance;
+  - exact versus partial/namesake separation;
+  - one sanitized 15-column row per material candidate with exactly one safe same-row link or explicit incomplete evidence;
+  - `marketLink`/`evidenceStatus` consistency and no `高优先级尽调` row with incomplete evidence;
+  - no forged Markdown row/control/bidi content;
+  - exact temporary paths and cleanup proof.
+
+  Record actual representative rows/links and machine-counted row/link/tier/provenance totals. Do not infer an official topic-to-contract relationship.
+
+- [ ] **Step 2: Repeat deterministic, compile, schema, CWD, and installed discovery gates**
+
+  Run the full suite and compile both Python entry points with a disposable `PYTHONPYCACHEPREFIX`. Clone the current official `agentskills/agentskills` into a new exact temporary directory, record its commit, classify `valid` versus `schema_invalid` versus `environment_unavailable`, and clean it exactly without adding dependencies.
+
+  Repeat scanner `--help` and all-host installer dry-run from an unrelated CWD with fully disposable host-home/cache directories; assert no CWD/host writes. Install all layouts into one disposable project, make one ephemeral/read-only/no-tools Codex discovery request, and verify DSH recursively byte-identical to the canonical payload. Do **not** send another Claude model request: preserve the already-spent capped result exactly as `environment_unavailable` with `Error: Exceeded USD budget (0.05)` and do not claim a Claude runtime pass.
+
+  Also run:
+
+  ```bash
+  git diff --check
+  git status --short --branch
+  rg --files skills/meme-radar | sort
+  rg -n 'whenToUse|when_to_use|<BASE>|\bweb_search\b|关注·轻仓|≤2%|止损' README.md skills/meme-radar scripts tests
+  find . -type d -name '__pycache__' -print
+  find . -type f \( -name '*.pyc' -o -name '*.pyo' \) -print
+  ```
+
+- [ ] **Step 3: Update and commit only hardened release evidence**
+
+  Use `apply_patch` to update `tests/evals/after.md` with the exact hardened product SHA, fresh topic output, all actual gate results, validator commit/state, Codex/DSH classifications, preserved Claude limitation, release diff, and cleanup. If any new product defect appears, stop and add another corrective task before editing product files.
+
+  ```bash
+  git add tests/evals/after.md
+  git diff --cached --check
+  git diff --cached --name-status
+  git commit -m "test: refresh hardened release evidence"
+  ```
+
+  Required: staged path exactly `tests/evals/after.md`; no push; clean tracked worktree after fresh post-commit full-suite verification.
+
+- [ ] **Step 4: Repeat the most-capable whole-branch review**
+
+  Give a fresh or continued most-capable reviewer the complete baseline-to-HEAD range, design, plan, implementation reports, tests, and refreshed release evidence. Require an explicit finding-by-finding matrix proving resolution of all eight Important findings and two Minor findings from Whole-branch review 1:
+
+  ```text
+  I1 installer concurrent-replacement rollback ownership -> Task 8
+  I2 nested provider schema -> Task 9
+  I3 finite CLI and strict JSON -> Task 9
+  I4 parseable invalid state -> Task 9
+  I5 Markdown injection -> Task 9
+  I6 incomplete evidence tier -> Task 9
+  I7 source provenance -> Task 9
+  I8 historical demo links/authenticity framing -> Task 9
+  M1 README parent/root-safe manual installation -> Task 9
+  M2 demo archive path -> Task 9
+  ```
+
+  Task 10 passes only when that reviewer reports all ten findings resolved and finds **no new Critical or Important issue**. Any such issue pauses publication and requires another corrective task, focused tests/commit, review, and evidence refresh.
+
+---
+
+## Task 11: Publish verified commits to GitHub and observe CI
+
+Publication is blocked until Tasks 8 and 9 pass independent review and Task 10's hardened evidence plus final whole-branch review are approved with all eight Important and two Minor findings resolved and no new Critical/Important issue.
 
 **Files:**
 
