@@ -15,24 +15,6 @@ ROOT = Path(__file__).resolve().parents[1]
 INSTALLER_PATH = ROOT / "scripts" / "install_skill.py"
 SOURCE = ROOT / "skills" / "meme-radar"
 
-
-def replace_with_directory(path, text="competitor"):
-    if path.is_symlink():
-        path.unlink()
-    elif path.exists():
-        shutil.rmtree(str(path))
-    path.mkdir(parents=True)
-    (path / "sentinel.txt").write_text(text, encoding="utf-8")
-
-
-def replace_with_symlink(path, target):
-    if path.is_symlink():
-        path.unlink()
-    elif path.exists():
-        shutil.rmtree(str(path))
-    path.symlink_to(target, target_is_directory=True)
-
-
 class InstallSkillTests(unittest.TestCase):
     def setUp(self):
         self.assertTrue(INSTALLER_PATH.is_file(), "installer module is missing")
@@ -513,6 +495,84 @@ class InstallSkillTests(unittest.TestCase):
                 "warning: not attempted: %s" % destinations[2],
                 errors.getvalue(),
             )
+
+    def test_stdout_failure_reports_completed_destination_as_installed_preserved(self):
+        # Catches action-output failure downgrading a completed installation.
+        with tempfile.TemporaryDirectory() as temporary_home:
+            home = Path(temporary_home)
+            destination = self.installer.install_destinations(
+                "codex", home, home
+            )[0]
+            original_print = builtins.print
+
+            def fail_stdout(*args, **kwargs):
+                if kwargs.get("file") is None:
+                    raise OSError("stdout failed")
+                return original_print(*args, **kwargs)
+
+            errors = io.StringIO()
+            with mock.patch.object(
+                builtins, "print", side_effect=fail_stdout
+            ), redirect_stderr(errors):
+                result = self.installer.main(
+                    ["--host", "codex", "--project", str(home)]
+                )
+
+            self.assertEqual(2, result)
+            self.assertTrue((destination / "SKILL.md").is_file())
+            self.assertIn(
+                "warning: installed/preserved: %s" % destination,
+                errors.getvalue(),
+            )
+            self.assertNotIn(
+                "partial-or-ownership-unknown/preserved", errors.getvalue()
+            )
+            self.assertIn("error: stdout failed", errors.getvalue())
+
+    def test_recovery_probe_failure_preserves_original_copy_error(self):
+        # Catches recovery status inspection masking the installation exception.
+        with tempfile.TemporaryDirectory() as temporary_home:
+            home = Path(temporary_home)
+            destination = self.installer.install_destinations(
+                "codex", home, home
+            )[0]
+            original_open = builtins.open
+            original_exists = Path.exists
+            copy_failed = {"value": False}
+
+            def fail_destination_open(file, mode="r", *args, **kwargs):
+                path = Path(file)
+                if destination in path.parents and mode == "xb":
+                    handle = original_open(file, mode, *args, **kwargs)
+                    handle.write(b"partial")
+                    handle.close()
+                    copy_failed["value"] = True
+                    raise RuntimeError("copy failed")
+                return original_open(file, mode, *args, **kwargs)
+
+            def fail_recovery_probe(path):
+                if copy_failed["value"] and path == destination:
+                    raise OSError("status probe failed")
+                return original_exists(path)
+
+            errors = io.StringIO()
+            with mock.patch.object(
+                builtins, "open", side_effect=fail_destination_open
+            ), mock.patch.object(
+                Path, "exists", new=fail_recovery_probe
+            ), redirect_stderr(errors):
+                result = self.installer.main(
+                    ["--host", "codex", "--project", str(home)]
+                )
+
+            self.assertEqual(2, result)
+            self.assertTrue(destination.is_dir())
+            self.assertIn(
+                "warning: partial-or-ownership-unknown/preserved: %s"
+                % destination,
+                errors.getvalue(),
+            )
+            self.assertIn("error: copy failed", errors.getvalue())
 
     def test_copy_snapshot_rejects_unsupported_type_before_destination_write(self):
         # Catches unsupported source entries being discovered after the claim.

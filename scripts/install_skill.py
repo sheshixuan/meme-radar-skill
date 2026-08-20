@@ -211,9 +211,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 args.dry_run,
                 snapshot,
             )
-            print(action)
             if not args.dry_run:
                 installed.append(destination)
+            print(action)
     except Exception as error:
         for destination in installed:
             print(
@@ -221,14 +221,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 file=sys.stderr,
             )
         current = destinations[current_index]
-        if _destination_exists(current):
-            current_status = "partial-or-ownership-unknown/preserved"
-        else:
-            current_status = "failed/not installed"
-        print(
-            "warning: %s: %s" % (current_status, current),
-            file=sys.stderr,
-        )
+        if current not in installed:
+            try:
+                current_exists = _destination_exists(current)
+            except OSError:
+                current_exists = True
+            if current_exists:
+                current_status = "partial-or-ownership-unknown/preserved"
+            else:
+                current_status = "failed/not installed"
+            print(
+                "warning: %s: %s" % (current_status, current),
+                file=sys.stderr,
+            )
         for destination in destinations[current_index + 1 :]:
             print(
                 "warning: not attempted: %s" % destination,
