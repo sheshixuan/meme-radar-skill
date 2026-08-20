@@ -33,6 +33,18 @@ In Claude Code, `${CLAUDE_SKILL_DIR}` may be a convenient way to locate the load
 
 The script currently calls the documented trend endpoints and DexScreener. GeckoTerminal and host web search are agent-guided fallbacks when needed; they are not automatic script features.
 
+## Bidirectional verification (reverse direction)
+
+The forward direction maps a hot topic to candidate tokens. For market-led signals, run the reverse direction:
+
+```bash
+python3 "$resolved_script" gainers --pct 50 --limit 20
+```
+
+`gainers` lists chain pools whose 24h change exceeds the threshold (GeckoTerminal trending pools across Solana / BSC / Ethereum / Base / TRON). For the top gainers, use host web search to check whether a corresponding news item or social trend explains the move, and cross-reference the base token name/symbol against the current hot-search terms. When a pool is up >50% **and** its name/symbol also appears in hot search or a matching news item, report it as a high-confidence `[双信号]` (double-signal); a pump with no matching news is "市场发烧 / 题材待查" and lower priority. Use this bidirectional evidence to recalibrate which topics the market actually endorses.
+
+The bundled `monitor_notify.py` runs both directions (`hot` + `gainers`) every hour and cross-marks double-signals with a macOS notification. You may also run it manually: `python3 "$resolved_monitor" --pct 50`.
+
 ## Report requirements and safety boundary
 
 Report the UTC and Beijing capture times, successful source names, failed source names with errors, keyword variants, and direct market-data links for every material candidate. Clearly distinguish a successful search with no match from data unavailable because sources failed.

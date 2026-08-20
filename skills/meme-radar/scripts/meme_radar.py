@@ -1024,6 +1024,81 @@ def finite_positive(value):
     return number
 
 
+
+# ---------- gainers: 反向(币暴涨) ----------
+GECKOTERMINAL_TRENDING = "https://api.geckoterminal.com/api/v2/networks/{net}/trending_pools?duration=24h&page=1"
+MEME_NETWORKS = ["solana", "bsc", "eth", "base", "tron"]
+
+
+def cmd_gainers(args):
+    """反向方向: 抓各链 GeckoTerminal 24h 热门池, 过滤 24h 涨幅 > 阈值的池, 拆出币名。"""
+    start = utc_now()
+    networks = [n.strip().lower() for n in args.networks.split(",") if n.strip()]
+    rows = []
+    errors = []
+    for net in networks:
+        data = http_json(GECKOTERMINAL_TRENDING.format(net=net), timeout=args.timeout)
+        if data.get("_error"):
+            errors.append("%s: %s" % (net, data["_error"]))
+            continue
+        for pool in data.get("data") or []:
+            attr = pool.get("attributes") or {}
+            pct_map = attr.get("price_change_percentage") or {}
+            h24 = to_float(pct_map.get("h24"))
+            if h24 is None or h24 < args.pct:
+                continue
+            name = attr.get("name") or ""
+            base, _, quote = name.partition(" / ")
+            rel = (pool.get("relationships") or {}).get("base_token") or {}
+            rows.append({
+                "network": net,
+                "pool": name,
+                "base": (base.strip().lstrip("$")),
+                "quote": quote.strip(),
+                "h24": round(h24, 1),
+                "h6": to_float(pct_map.get("h6")),
+                "token_address": (rel.get("data") or {}).get("address") or "",
+                "url": attr.get("url") or "",
+            })
+        time.sleep(args.delay)
+    rows.sort(key=lambda r: -(r["h24"] or 0))
+    seen = set()
+    uniq = []
+    for r in rows:
+        k = (r["network"], norm(r["base"] or ""))
+        if k in seen:
+            continue
+        seen.add(k)
+        uniq.append(r)
+    rows = uniq
+    limited = rows if not args.limit else rows[: args.limit]
+    result = {
+        "mode": "gainers",
+        "scanned_at_utc": stamp(start),
+        "scanned_at_cn": stamp(start + timedelta(hours=8)),
+        "threshold_pct": args.pct,
+        "network_errors": errors,
+        "total_matched": len(rows),
+        "gainers": limited,
+    }
+    if args.out:
+        save_json(args.out, "meme-radar-gainers", result)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=1))
+        return 0
+    print("## 24h 涨幅 > %g%% 的链上池 (抓取时间 UTC %s / 北京 %s)" % (
+        args.pct, result["scanned_at_utc"], result["scanned_at_cn"]))
+    if errors:
+        print("部分网络失败: " + "; ".join(errors))
+    if not rows:
+        print("未捕获到涨幅超过 %g%% 的池。" % args.pct)
+        return 0
+    for i, r in enumerate(limited, 1):
+        print("%d. %s | 链:%s | 24h %+.1f%% | 6h %+.1f%% | 计价:%s%s" % (
+            i, r["base"] or r["pool"], r["network"],
+            r["h24"], r["h6"] or 0.0, r["quote"], " | " + r["url"] if r.get("url") else ""))
+    return 0
+
 def build_parser():
     p = argparse.ArgumentParser(prog="meme_radar.py", description="meme 币侦察: 热搜 + DexScreener")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1045,6 +1120,15 @@ def build_parser():
     s.add_argument("--out", default=None, help="JSON 存档目录")
     s.add_argument("--json", action="store_true", help="stdout 输出 JSON")
     s.set_defaults(func=cmd_scan)
+    g = sub.add_parser("gainers", help="反向方向: 各链 24h 涨幅榜(GeckoTerminal 热门池)")
+    g.add_argument("--pct", type=finite_nonnegative, default=50.0, help="涨幅阈值 %% (默认 50, 即只报 24h >50%%)")
+    g.add_argument("--networks", default=",".join(MEME_NETWORKS), help="逗号分隔网络")
+    g.add_argument("--limit", type=int, default=20, help="最多输出条数(默认 20; 0=全部)")
+    g.add_argument("--delay", type=finite_nonnegative, default=DELAY, help="请求间隔秒(默认 1.0)")
+    g.add_argument("--timeout", type=finite_positive, default=TIMEOUT, help="请求超时秒")
+    g.add_argument("--out", default=None, help="JSON 存档目录")
+    g.add_argument("--json", action="store_true", help="stdout 输出 JSON")
+    g.set_defaults(func=cmd_gainers)
     return p
 
 
