@@ -315,7 +315,7 @@
 
   In test setup, first assert with `self.assertTrue(INSTALLER_PATH.is_file(), "installer module is missing")`, then load `scripts/install_skill.py` with `importlib.util.spec_from_file_location` so the repository need not become a Python package. This makes the first RED result a deliberate assertion failure rather than an import crash. Use `tempfile.TemporaryDirectory` for every filesystem assertion. Cover:
 
-  Add concrete test methods named `test_user_destinations_for_all_hosts`, `test_project_destination_uses_project_root`, `test_copy_installs_only_canonical_payload`, `test_all_host_payloads_are_byte_identical`, `test_symlink_targets_canonical_payload`, `test_dry_run_makes_no_changes`, `test_existing_destination_is_refused_without_changes`, `test_all_preflights_conflicts_before_any_write`, `test_copy_race_refuses_new_destination_without_clobber`, `test_all_rolls_back_only_destinations_created_by_current_run`, and `test_invalid_mode_and_host_are_rejected`.
+  Add concrete test methods named `test_user_destinations_for_all_hosts`, `test_project_destination_uses_project_root`, `test_copy_installs_only_canonical_payload`, `test_all_host_payloads_are_byte_identical`, `test_symlink_targets_canonical_payload`, `test_dry_run_makes_no_changes`, `test_existing_destination_is_refused_without_changes`, `test_all_preflights_conflicts_before_any_write`, `test_copy_race_refuses_new_destination_without_clobber`, `test_all_preserves_prior_installations_after_later_failure`, and `test_invalid_mode_and_host_are_rejected`.
 
   The existing-destination test must put a sentinel file inside the destination and assert it is unchanged after refusal.
 
@@ -340,9 +340,9 @@
   - Resolve all selected destinations and preflight every conflict before making the first filesystem change, so `--host all` cannot leave a partial install merely because a later host already exists.
   - Refuse if a destination exists or is a broken symlink.
   - Create only destination parents.
-  - For copy mode, atomically claim the destination name with `destination.mkdir(exist_ok=False)`, then copy the canonical payload into that newly owned directory. If copying fails, remove only that partial directory created by the same call. This avoids the POSIX directory-rename clobber race.
+  - For copy mode, atomically claim the destination name with `destination.mkdir(exist_ok=False)`, then create nested directories, links, and leaf files exclusively. Never pass an overwrite-enabled option such as `dirs_exist_ok=True`.
   - For symlink mode, link the destination directly to the resolved canonical payload after the same conflict check.
-  - If an unexpected failure occurs after one destination in a multi-host operation was created, roll back only destinations created by that invocation and return `2`. Unlink created symlinks; use `shutil.rmtree` only for created copy directories.
+  - If an unexpected failure occurs after any final destination claim, preserve every successful or partial destination, list its exact path for explicit inspection/removal, list hosts not attempted, and return `2`. Recovery never calls `unlink` or `rmtree` on a final destination; `--host all` is non-transactional after the first claim.
   - Return `0` only when every selected destination is installed or successfully previewed. Return `2` for conflicts or invalid filesystem state.
 
   Core flow:
@@ -360,22 +360,13 @@
       if mode == "symlink":
           destination.symlink_to(source.resolve(), target_is_directory=True)
           return action
-      claimed = False
-      try:
-          destination.mkdir(exist_ok=False)
-          claimed = True
-          shutil.copytree(
-              str(source),
-              str(destination),
-              dirs_exist_ok=True,
-              symlinks=True,
-          )
-          return action
-      except Exception:
-          if claimed:
-              shutil.rmtree(str(destination), ignore_errors=True)
-          raise
+      destination.mkdir(exist_ok=False)
+      copy_entries_exclusively(source, destination)
+      return action
   ```
+
+  Task 8 strengthens `copy_entries_exclusively`, failure reporting, and the
+  no-automatic-deletion invariant with adversarial claim-window regressions.
 
   Keep type annotations compatible with Python 3.9 by using `typing.Optional` and `typing.List`, not PEP 604 union syntax such as `Path | None`.
 
@@ -1107,7 +1098,7 @@ If verification exposes a defect, stop this task and add a new corrective task t
 
 ---
 
-## Task 8: Preserve installer rollback ownership under concurrent replacement
+## Task 8: Preserve every claimed installer destination on failure
 
 **Files:**
 
@@ -1116,37 +1107,20 @@ If verification exposes a defect, stop this task and add a new corrective task t
 
 **Interfaces:**
 
-- Consumes: the existing atomic directory/symlink claims in `install_one()` and reverse-order multi-host rollback in `main()`.
-- Produces: an immutable ownership receipt captured immediately after each successful atomic claim. The receipt records destination, install mode, `lstat` device/inode/file type, and the raw symlink target when applicable. Both partial-copy cleanup and multi-host rollback remove a destination only while its current identity still matches that receipt.
+- Consumes: the existing atomic directory/symlink claims, preflight conflict checks, copy/symlink action text, and user/project host mappings.
+- Produces: a conservative non-transactional failure contract. After any final destination claim, recovery never unlinks or recursively deletes that path. Copy mode creates every child exclusively. On failure, stderr classifies exact paths as `installed/preserved`, `partial-or-ownership-unknown/preserved`, `failed/not installed`, or `not attempted` for explicit user review.
 
-- [ ] **Step 1: Add failing concurrent-replacement regressions first**
+- [ ] **Step 1: Replace rollback expectations with failing preservation regressions**
 
-  In `tests/test_install_skill.py`, import `shutil` and `redirect_stderr`, then add these three real control-flow tests without mocking the ownership helper that Task 8 will add:
+  In `tests/test_install_skill.py`, keep all paths under `TemporaryDirectory` and add real control-flow tests that patch only filesystem/copy scheduling points, never a production ownership or cleanup helper:
 
-  1. `test_all_copy_rollback_preserves_concurrent_replacement`: run `main(["--host", "all", "--project", temporary_home])`. Allow the first two copy destinations to succeed; immediately before the third host raises `RuntimeError("later host failed")`, replace the first destination with a newly created competitor directory containing `sentinel.txt`. Assert exit `2`, competitor sentinel preserved, the still-owned second destination removed, third destination absent, and stderr contains `ownership changed; skipped rollback` plus the first path.
-  2. `test_all_symlink_rollback_preserves_concurrent_replacement`: repeat with `--mode symlink`; replace the first installed link with a competitor link pointing to a distinct competitor target before the third host fails. Assert exit `2`, the competitor link and target survive, the still-owned second link is removed, and stderr names the skipped ownership-changed rollback.
-  3. `test_partial_copy_cleanup_preserves_replacement_after_atomic_claim`: patch `shutil.copytree` so that, after `install_one()` has atomically created the destination directory, it removes that claimed directory, creates a competitor directory/sentinel at the same path, and raises `RuntimeError("copy failed")`. Assert the exception is propagated, the competitor survives, and stderr reports `ownership changed; skipped partial cleanup`.
+  1. `test_copy_claim_window_preserves_competitor_and_refuses_leaf_overwrite`: use a temporary source containing `sentinel.txt`. Patch the destination `Path.mkdir` call so it creates the claimed directory, replaces it with a competitor directory containing its own `sentinel.txt`, and only then returns. Assert copy installation raises, the competitor bytes survive unchanged, and no destination deletion occurs.
+  2. `test_symlink_claim_window_preserves_competitor`: patch the destination `Path.symlink_to` call so it creates the requested link, replaces it with a link to a distinct competitor target, and then returns. Assert installation detects the unexpected target and fails without unlinking the competitor.
+  3. `test_partial_copy_failure_preserves_destination_and_original_error`: inject `RuntimeError("copy failed")` after a copy destination has been claimed and at least one partial entry exists. Assert the destination remains, the original error is not masked, and no cleanup API runs.
+  4. `test_all_copy_failure_preserves_prior_and_replaced_destinations`: allow two hosts to succeed, replace the first with a competitor, and fail the third. Assert the competitor and second successful install both remain; stderr names both as preserved and the third as failed/not installed.
+  5. `test_all_symlink_failure_preserves_prior_and_replaced_destinations`: repeat with links. Assert the competitor link and the second successful link remain, with the same path classification.
 
-  Use concrete replacement helpers in the test file:
-
-  ```python
-  def replace_with_directory(path, text="competitor"):
-      if path.is_symlink():
-          path.unlink()
-      elif path.exists():
-          shutil.rmtree(str(path))
-      path.mkdir(parents=True)
-      (path / "sentinel.txt").write_text(text, encoding="utf-8")
-
-  def replace_with_symlink(path, target):
-      if path.is_symlink():
-          path.unlink()
-      elif path.exists():
-          shutil.rmtree(str(path))
-      path.symlink_to(target, target_is_directory=True)
-  ```
-
-  Keep every destination and competitor target under `TemporaryDirectory`; never use a real host path.
+  Rename the former rollback test to `test_all_preserves_prior_installations_after_later_failure` and assert earlier byte-identical payloads remain. In at least one copy and one symlink recovery test, patch `shutil.rmtree` and `Path.unlink` to raise if called; the installer must not call either. Keep preflight no-write, existing-destination sentinel, dry-run, byte-identity, action-string, and unrelated-CWD assertions intact. Replacement helpers used only by tests may remove temporary fixtures to simulate the adversary.
 
 - [ ] **Step 2: Run and record exact RED evidence**
 
@@ -1156,34 +1130,26 @@ If verification exposes a defect, stop this task and add a new corrective task t
   python3 -m unittest discover -s tests -p 'test_install_skill.py' -v
   ```
 
-  Expected before implementation: nonzero exit with all three new tests failing because current cleanup removes the replacement or fails to emit an ownership-change warning. Record the exact command, exit code, and each failing assertion/output in Task 8 implementer evidence. A failure caused by a broken fixture, a real user path, or an exception before the atomic claim is not valid RED; correct the test until each failure proves the ownership bug.
+  Expected before implementation: nonzero exit proving that the receipt implementation at `58149e4` can capture and later delete a competitor created before its first `lstat`, still rolls back earlier successful destinations, and uses overwrite-enabled child copying. A fixture failure before the claim is not valid RED. Record the exact command, exit code, and relevant failure for every new test group.
 
-- [ ] **Step 3: Implement immutable claim receipts and guarded cleanup**
+- [ ] **Step 3: Implement exclusive copy and no-automatic-deletion recovery**
 
-  In `scripts/install_skill.py`, use only Python 3.9 standard-library APIs (`os.lstat`, `os.readlink`, `stat.S_IFMT`, and `typing.NamedTuple`) and define the receipt explicitly:
+  In `scripts/install_skill.py`, remove `OwnershipReceipt`, `InstallResult`, `_capture_receipt`, `_same_owner`, `_remove_if_owned`, `_remove_created`, and every final-destination cleanup/rollback call. Restore `install_one(...) -> str` so its dry-run and successful action strings remain byte-for-byte compatible.
 
-  ```python
-  class OwnershipReceipt(NamedTuple):
-      destination: Path
-      mode: str
-      device: int
-      inode: int
-      file_type: int
-      symlink_target: Optional[str]
+  Before the first final destination claim, snapshot the canonical payload once into immutable Python 3.9-compatible records: relative path and kind for directories; bytes for regular files; raw target plus link-directory type for symbolic links. Reject sockets, devices, FIFOs, and other unsupported types before any destination write. All selected copy hosts consume the same snapshot, which prevents source drift between hosts and retains byte-identical payloads.
 
+  Add a Python 3.9 standard-library materializer that visits snapshot entries in stable parent-before-child order and uses only exclusive destination creation:
 
-  class InstallResult(NamedTuple):
-      action: str
-      receipt: Optional[OwnershipReceipt]
-  ```
+  - directory: `mkdir(exist_ok=False)`, then recurse;
+  - regular file: open the destination with binary exclusive-create mode (`xb`) and copy bytes through the returned descriptor;
+  - symbolic link: create a new link from the raw source target with `symlink_to`, which fails if the leaf exists;
+  - unsupported file type: raise a concise error.
 
-  Capture the receipt immediately after `destination.mkdir(exist_ok=False)` for copy mode and immediately after `destination.symlink_to(...)` for symlink mode. Dry-run returns the unchanged action text with `receipt=None`; non-dry-run returns the same action text plus the receipt. Update `main()` to print only `result.action` and retain successful receipts for reverse-order rollback.
+  Do not call `copytree(..., dirs_exist_ok=True)`, `copy`, `copy2`, or path-based `copystat` on a final pathname, because those APIs can overwrite or mutate an existing leaf after replacement. File metadata identity is not part of the portable contract. After copy mode's root `mkdir(exist_ok=False)` succeeds, propagate any later exception without cleanup. After symlink creation, verify that the path is still a link to the requested raw resolved target; if it is absent or different, fail without deletion. An indistinguishable replacement that points to the exact canonical target already satisfies the requested installed state.
 
-  Update existing direct `install_one()` assertions to inspect `result.action`/`result.receipt` while preserving their original action-string expectations; do not weaken any prior no-clobber or destination-content assertion.
+  In `main()`, retain only the paths of successful non-dry-run installs for reporting. If a later install fails, print each prior path as `warning: installed/preserved: <path>`; print the current path as `warning: partial-or-ownership-unknown/preserved: <path>` when it exists or is a broken link, otherwise `warning: failed/not installed: <path>`; print each later path as `warning: not attempted: <path>`. Then print the original error and return `2`. Never remove any of those paths automatically.
 
-  Add `_same_owner(receipt)` that uses `os.lstat` without following symlinks and compares device, inode, file type, and, for symlinks, the raw `os.readlink` target. Add `_remove_if_owned(receipt, phase) -> bool`: if identity matches, call the existing mode-appropriate removal; if missing, return cleanly; if identity differs, print exactly `warning: ownership changed; skipped <phase>: <destination>` to stderr and leave the path untouched.
-
-  Use `_remove_if_owned(receipt, "partial cleanup")` in the copy exception path and `_remove_if_owned(receipt, "rollback")` in `main()`. Continue rolling back other receipts after one receipt changed ownership, so still-owned destinations are removed. If receipt capture itself loses the claim to a competitor, do not delete the unknown path; report the ownership change and fail the installation.
+  This policy closes the reproduced unknown-path deletion defect. Its documented threat model remains narrower than hostile filesystem concurrency: exclusive leaves prevent overwriting an existing file, but portable path traversal cannot stop an actor that renames or replaces an already-claimed ancestor during copy.
 
 - [ ] **Step 4: Verify GREEN and existing installer contracts**
 
@@ -1194,13 +1160,12 @@ If verification exposes a defect, stop this task and add a new corrective task t
   PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
   PYTHONPYCACHEPREFIX="$compile_cache_dir" python3 -m py_compile scripts/install_skill.py
   git diff --check
+  rg -n 'dirs_exist_ok\s*=\s*True|shutil\.rmtree|\.unlink\(' scripts/install_skill.py
   rg -n 'whenToUse|when_to_use|<BASE>|\bweb_search\b|关注·轻仓|≤2%|止损' README.md skills/meme-radar scripts tests
   git diff -- tests/test_install_skill.py scripts/install_skill.py
   ```
 
-  Expected: all concurrent-replacement and existing installer tests pass; dry-run/action strings, preflight no-clobber, byte-identical payloads, CWD independence, and rollback of still-owned paths remain unchanged; compilation and the full suite pass; only the two declared files differ.
-
-  Record the residual limitation honestly: identity verification followed by path deletion still has a narrow TOCTOU window because portable Python 3.9 does not offer a cross-platform, directory-handle-relative recursive removal primitive. Do not add platform-specific unsafe APIs or claim the receipt eliminates every filesystem race.
+  Expected: focused/full tests and compilation pass; the deletion/overwrite search has no installer match; dry-run, preflight, action strings, byte-identical payloads, raw bundled-link targets, rejection of unsupported source types before a write, absence of marker/lock/staging artifacts, host layouts, and CWD independence remain intact. Only the two declared files differ from the Task 8 implementation base.
 
 - [ ] **Step 5: Commit and independently review installer hardening**
 
@@ -1208,10 +1173,10 @@ If verification exposes a defect, stop this task and add a new corrective task t
   git add tests/test_install_skill.py scripts/install_skill.py
   git diff --cached --check
   git diff --cached --name-status
-  git commit -m "fix: preserve concurrent installer replacements"
+  git commit -m "fix: preserve installer destinations on failure"
   ```
 
-  Required: the staged list contains exactly the two Task 8 files. Dispatch independent specification and code-quality review; do not start Task 9 until the ownership receipt, all three race regressions, warning behavior, retained compatibility, and residual-TOCTOU disclosure are approved.
+  Required: the staged list contains exactly the two Task 8 files. Dispatch independent specification and code-quality review. Review must reproduce the pre-`lstat` copy and symlink schedules, confirm that no final destination is ever deleted on recovery, confirm exclusive leaf creation, and accept the explicit trusted-parent threat model. Do not start Task 9 until the prior receipt design is superseded and no Critical/Important issue remains.
 
 ---
 
@@ -1358,6 +1323,7 @@ If verification exposes a defect, stop this task and add a new corrective task t
   - the demo never calls a same-name candidate `疑似正主` and never states a causal `爆点→发币` conclusion; it explicitly says no official topic-to-contract link was verified;
   - the archive glob points to `examples/reports/meme-radar-scan-20260817T*.json`;
   - README copy and symlink examples create destination parents first, use a user-supplied absolute repository root as the source, and contain no `$(pwd)` or bare CWD-relative `skills/meme-radar` source.
+  - README says repository-installer `--host all` preflights conflicts but is non-transactional after a claim; failures preserve successful/partial-or-unknown destinations for explicit inspection/removal; automatic cleanup is intentionally disabled; and copy mode assumes trusted parent/destination paths are not concurrently replaced.
 
   Build the sample-link expectation by loading the checked-in JSON snapshots in the test; do not make a network call or hard-code a link that is absent from the preserved observations.
 
@@ -1384,6 +1350,8 @@ If verification exposes a defect, stop this task and add a new corrective task t
   ```
 
   Do not assume destination parents exist, do not use `$(pwd)`, and do not weaken the installer's no-overwrite guidance.
+
+  In the repository-installer section, document the Task 8 recovery contract in plain language: preflight catches known conflicts before writes, but a runtime failure can leave earlier successful or current partial paths; stderr lists each preserved/not-attempted path; users must inspect before explicit removal; recovery never automatically deletes a final destination because its ownership cannot be established atomically across supported platforms. State the trusted-namespace boundary for copy mode without claiming hostile concurrent replacement is solved.
 
   Then run and commit:
 
