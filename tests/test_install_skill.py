@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import io
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -130,9 +131,37 @@ class InstallSkillTests(unittest.TestCase):
                 ["--host", "all", "--project", str(home)]
             )
             self.assertEqual(2, result)
+            self.assertFalse((home / ".agents").exists())
             self.assertFalse(destinations[0].exists())
             self.assertTrue(destinations[1].is_dir())
+            self.assertFalse((home / ".dsh").exists())
             self.assertFalse(destinations[2].exists())
+
+    def test_dry_run_from_unrelated_cwd_uses_installer_source(self):
+        # Catches source resolution regressing from the installer file to the CWD.
+        with tempfile.TemporaryDirectory() as temporary_home, tempfile.TemporaryDirectory() as temporary_cwd:
+            home = Path(temporary_home)
+            unrelated_cwd = Path(temporary_cwd)
+            original_cwd = Path.cwd()
+            output = io.StringIO()
+            try:
+                with mock.patch.dict(os.environ, {"HOME": str(home)}):
+                    os.chdir(str(unrelated_cwd))
+                    with redirect_stdout(output):
+                        result = self.installer.main(["--host", "all", "--dry-run"])
+            finally:
+                os.chdir(str(original_cwd))
+
+            destinations = self.installer.install_destinations("all", home, None)
+            actions = output.getvalue().splitlines()
+            self.assertEqual(0, result)
+            self.assertEqual(
+                ["copy %s -> %s" % (SOURCE, destination) for destination in destinations],
+                actions,
+            )
+            self.assertEqual([], list(unrelated_cwd.iterdir()))
+            for host_tree in (".agents", ".claude", ".dsh"):
+                self.assertFalse((home / host_tree).exists())
 
     def test_copy_race_refuses_new_destination_without_clobber(self):
         # Catches a race that replaces a destination created after preflight.
