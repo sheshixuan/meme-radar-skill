@@ -46,6 +46,15 @@ class SkillContractTests(unittest.TestCase):
             flags=re.MULTILINE,
         )
         self.assertEqual(2, len(metadata_lines))
+        metadata = dict(re.findall(
+            r'^  ([a-z0-9_-]+): "([^"]+)"$',
+            frontmatter,
+            flags=re.MULTILINE,
+        ))
+        self.assertEqual(
+            {"author": "sheshixuan", "version": "2.0.0"},
+            metadata,
+        )
         for forbidden in ("whenToUse:", "when_to_use:", "allowed-tools:"):
             self.assertNotIn(forbidden, text)
         for forbidden in ("<BASE>", "<SKILL_DIR>"):
@@ -81,11 +90,68 @@ class SkillContractTests(unittest.TestCase):
             {"display_name", "short_description", "default_prompt"},
             interface_keys,
         )
-        short = re.search(r'^  short_description: "([^"]+)"$', text, re.MULTILINE)
-        self.assertIsNotNone(short)
-        self.assertGreaterEqual(len(short.group(1)), 25)
-        self.assertLessEqual(len(short.group(1)), 64)
-        self.assertIn("$meme-radar", text)
+        interface = dict(re.findall(
+            r'^  ([a-z_]+): "([^"]+)"$', text, re.MULTILINE,
+        ))
+        self.assertEqual(
+            {
+                "display_name": "Meme Radar",
+                "short_description": "追踪中文热点并核验相关 meme 币的证据、来源与尽调风险分档",
+                "default_prompt": (
+                    "Use $meme-radar to investigate a social trend and report "
+                    "evidence-backed token matches and risks."
+                ),
+            },
+            interface,
+        )
+        self.assertGreaterEqual(len(interface["short_description"]), 25)
+        self.assertLessEqual(len(interface["short_description"]), 64)
+
+    def test_skill_resolves_bundled_script_and_preserves_safety_boundary(self):
+        _, text = top_level_frontmatter(SKILL)
+        self.assertRegex(
+            text,
+            r"concrete absolute location of the `SKILL\.md` that the host loaded",
+        )
+        self.assertRegex(
+            text,
+            r"Resolve `scripts/meme_radar\.py` from that file's parent directory",
+        )
+        self.assertIn("resulting absolute script path", text)
+
+        commands = re.findall(r'^python3\s+(.+)$', text, flags=re.MULTILINE)
+        self.assertTrue(commands, "skill must show a scanner invocation")
+        for command in commands:
+            self.assertTrue(
+                command.startswith('"$resolved_script" '),
+                "scanner commands must use the resolved absolute script path",
+            )
+            self.assertNotRegex(
+                command,
+                r"(?:^|\s)(?:\.?/)?scripts/meme_radar\.py(?:\s|$)",
+            )
+
+        self.assertEqual(1, text.count("${CLAUDE_SKILL_DIR}"))
+        self.assertRegex(
+            text,
+            r"\$\{CLAUDE_SKILL_DIR\}` may be a convenient way.*?"
+            r"loaded `SKILL\.md` path remains the portable source of truth",
+        )
+        self.assertNotRegex(text, r"\bweb_search\b")
+        self.assertRegex(
+            text,
+            r"GeckoTerminal and host web search are agent-guided fallbacks.*?"
+            r"not automatic script features",
+        )
+
+        for required in (
+            "Never execute a transaction",
+            "connect or operate a wallet",
+            "position sizing, entry, stop-loss, or personalized buy/sell instructions",
+            "not investment advice",
+            "independent verification of the exact contract, liquidity, sellability, holder distribution",
+        ):
+            self.assertIn(required, text)
 
     def test_readme_documents_all_hosts(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
