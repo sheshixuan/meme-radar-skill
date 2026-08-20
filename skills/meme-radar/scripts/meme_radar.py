@@ -74,8 +74,15 @@ def default_state_path(environ=None, home=None):
 
 def json_text(payload):
     try:
-        return json.dumps(payload, ensure_ascii=False, indent=1, allow_nan=False)
-    except (TypeError, ValueError) as error:
+        serialized = json.dumps(
+            payload,
+            ensure_ascii=False,
+            indent=1,
+            allow_nan=False,
+        )
+        serialized.encode("utf-8")
+        return serialized
+    except (TypeError, ValueError, UnicodeError) as error:
         raise JsonSerializationError("JSON serialization failed: %s" % error) from error
 
 
@@ -366,12 +373,18 @@ def rank_signal(key, rank, heat, state):
         up = old_rank - rank
         pts += 2 if up >= 3 else 1
         sig.append("排名↑%d" % up)
-    if old_heat > 0 and heat >= old_heat * 1.8:
-        pts += 2
-        sig.append("热度+%d%%" % int((heat / old_heat - 1) * 100))
-    elif old_heat > 0 and heat >= old_heat * 1.3:
-        pts += 1
-        sig.append("热度+%d%%" % int((heat / old_heat - 1) * 100))
+    if old_heat > 0:
+        growth = heat / old_heat
+        if growth >= 1.8:
+            pts += 2
+        elif growth >= 1.3:
+            pts += 1
+        if growth >= 1.3:
+            percentage = (growth - 1) * 100
+            if math.isfinite(percentage):
+                sig.append("热度+%d%%" % int(percentage))
+            else:
+                sig.append("热度大幅增长")
     return min(pts, 3), sig
 
 def merge_hot(sources):
@@ -707,6 +720,7 @@ BIDI_FORMAT_CONTROLS = {
     "\u2069",
 }
 MARKDOWN_ENTITIES = {
+    "&": "&#38;",
     "\\": "&#92;",
     "|": "&#124;",
     "<": "&#60;",
@@ -727,6 +741,7 @@ def markdown_cell(value):
         elif (
             codepoint <= 0x1F
             or 0x7F <= codepoint <= 0x9F
+            or 0xD800 <= codepoint <= 0xDFFF
             or character in BIDI_FORMAT_CONTROLS
         ):
             continue
@@ -766,7 +781,9 @@ def market_link(record):
         return explicit
     chain = str(record.get("chainId") or "").strip()
     pair = str(record.get("pairAddress") or "").strip()
-    if not chain or not pair:
+    if not chain or not pair or any(
+        0xD800 <= ord(character) <= 0xDFFF for character in chain + pair
+    ):
         return ""
     return "https://dexscreener.com/%s/%s" % (
         urllib.parse.quote(chain, safe=""),

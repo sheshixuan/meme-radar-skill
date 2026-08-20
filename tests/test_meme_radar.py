@@ -138,6 +138,61 @@ class MemeRadarTests(unittest.TestCase):
         self.assertIn("排名↑6", reasons)
         self.assertTrue(any(reason.startswith("热度+") for reason in reasons))
 
+    def test_extreme_finite_heat_growth_never_overflows_ranking(self):
+        # Catches finite heat ratios overflowing either thresholding or reason formatting.
+        score, reasons = MEME_RADAR.rank_signal(
+            "cat",
+            1,
+            1.79e308,
+            {"items": {"cat": {"rank": 1, "heat": 1e308}}},
+        )
+        self.assertEqual(1, score)
+        self.assertTrue(any(reason.startswith("热度") for reason in reasons))
+
+        extreme_source = copy.deepcopy(TOUTIAO_ONE)
+        extreme_source["data"][0]["HotValue"] = "1e308"
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state = Path(temporary_directory) / "hot-state.json"
+            state.write_text(
+                json.dumps(
+                    {
+                        "items": {
+                            "猫突然爆火": {"rank": 1, "heat": 5e-324},
+                        }
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(
+                MEME_RADAR, "http_json", return_value=extreme_source
+            ):
+                code, output, errors = self.run_main_with_stderr(
+                    [
+                        "hot",
+                        "--sources",
+                        "toutiao",
+                        "--state",
+                        str(state),
+                        "--json",
+                    ]
+                )
+            self.assertEqual(0, code)
+            self.assertEqual("", errors)
+            result = self.strict_json_loads(output)
+            self.assertEqual("ok", result["status"])
+            self.assertEqual(2, result["items"][0]["rank_signal"])
+            self.assertTrue(
+                any(
+                    reason.startswith("热度")
+                    for reason in result["items"][0]["anomaly_reasons"]
+                )
+            )
+            replacement = self.strict_json_loads(state.read_text(encoding="utf-8"))
+            self.assertTrue(MEME_RADAR.validate_state(replacement))
+            self.assertEqual(1e308, replacement["items"]["猫突然爆火"]["heat"])
+
     def test_match_score_prefers_exact_token_names(self):
         # Catches partial token-name matches receiving the exact-match score.
         exact = {"token": {"symbol": "CAT", "name": "Cat Coin"}}
@@ -427,6 +482,42 @@ class MemeRadarTests(unittest.TestCase):
         self.assertEqual("", candidate["url"])
         self.assertEqual("complete", candidate["evidenceStatus"])
         self.assertTrue(candidate["marketLink"].startswith("https://dexscreener.com/"))
+
+    def test_markdown_cell_neutralizes_entity_encoded_controls(self):
+        # Catches Markdown/HTML entity decoding reactivating controls after sanitization.
+        entity_cases = (
+            ("left&#x202e;right", "left&#38;#x202e;right"),
+            ("left&#8238;right", "left&#38;#8238;right"),
+            ("left&Tab;right", "left&#38;Tab;right"),
+        )
+        for value, expected in entity_cases:
+            with self.subTest(value=value):
+                self.assertEqual(expected, MEME_RADAR.markdown_cell(value))
+
+        entity = "LEFT&#x202e;RIGHT"
+        keyword = "CAT" + entity
+        pair = copy.deepcopy(BASIC_SCAN_PAIR)
+        pair["baseToken"] = {
+            "address": "entity-token",
+            "name": keyword,
+            "symbol": "ENTITY",
+        }
+        with mock.patch.object(
+            MEME_RADAR, "http_json", return_value={"pairs": [pair]}
+        ), mock.patch.object(MEME_RADAR.time, "sleep"):
+            code, output = self.run_main(
+                ["scan", "--kw", keyword, "--delay", "0"]
+            )
+        self.assertEqual(0, code)
+        candidate_rows = [
+            line
+            for line in output.splitlines()
+            if line.startswith("| ") and "entity-token" in line
+        ]
+        self.assertEqual(1, len(candidate_rows))
+        self.assertNotIn(entity, output)
+        self.assertIn("&#38;#x202e;", candidate_rows[0])
+        self.assertEqual(15, len(candidate_rows[0][1:-1].split("|")))
 
     def test_missing_market_link_caps_high_tier_and_preserves_raw_score(self):
         # Catches incomplete evidence retaining a research-priority tier or upgrading avoidance.
@@ -906,6 +997,19 @@ class MemeRadarTests(unittest.TestCase):
             "buys24h": 10,
             "sells24h": 5,
         }
+        with mock.patch.object(
+            MEME_RADAR, "http_json", return_value={"pairs": [BASIC_SCAN_PAIR]}
+        ), mock.patch.object(
+            MEME_RADAR, "enrich", return_value=bad_enriched
+        ), mock.patch.object(MEME_RADAR.time, "sleep"):
+            code, output, errors = self.run_main_with_stderr(
+                ["scan", "--kw", "cat", "--delay", "0", "--json"]
+            )
+        self.assertEqual(2, code)
+        self.assertEqual("", output)
+        self.assertIn("JSON", errors)
+        self.assertNotIn("Traceback", errors)
+
         fixed_now = datetime(2026, 8, 20, tzinfo=timezone.utc)
         report_name = "meme-radar-scan-20260820T000000000000Z.json"
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -947,6 +1051,59 @@ class MemeRadarTests(unittest.TestCase):
                     str(atomic_target), {"bad": float("inf")}
                 )
             self.assertEqual(atomic_sentinel, atomic_target.read_bytes())
+            self.assertEqual([], list(reports.glob(".*.tmp")))
+
+    def test_lone_surrogates_fail_through_controlled_json_boundaries(self):
+        # Catches accepted string values crashing URL quoting or UTF-8 output/persistence.
+        surrogate = "\ud800"
+        with self.subTest(boundary="json text"):
+            with self.assertRaises(MEME_RADAR.JsonSerializationError):
+                MEME_RADAR.json_text({"bad": surrogate})
+
+        fallback_pair = copy.deepcopy(BASIC_SCAN_PAIR)
+        fallback_pair.update({"pairAddress": surrogate, "url": ""})
+        with self.subTest(boundary="fallback market link"), mock.patch.object(
+            MEME_RADAR, "http_json", return_value={"pairs": [fallback_pair]}
+        ), mock.patch.object(MEME_RADAR.time, "sleep"):
+            code, output, errors = self.run_main_with_stderr(
+                ["scan", "--kw", "cat", "--delay", "0", "--json"]
+            )
+            self.assertEqual(2, code)
+            self.assertEqual("", output)
+            self.assertIn("JSON serialization failed", errors)
+            self.assertNotIn("Traceback", errors)
+
+        fixed_now = datetime(2026, 8, 20, tzinfo=timezone.utc)
+        report_name = "meme-radar-scan-20260820T000000000000Z.json"
+        persisted_pair = copy.deepcopy(BASIC_SCAN_PAIR)
+        persisted_pair["baseToken"]["name"] = "Cat " + surrogate
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            reports = Path(temporary_directory)
+            report = reports / report_name
+            sentinel = b'{"sentinel": "surrogate-must-not-replace"}\n'
+            report.write_bytes(sentinel)
+            with self.subTest(boundary="atomic report"), mock.patch.object(
+                MEME_RADAR, "http_json", return_value={"pairs": [persisted_pair]}
+            ), mock.patch.object(
+                MEME_RADAR, "utc_now", return_value=fixed_now
+            ), mock.patch.object(MEME_RADAR.time, "sleep"):
+                code, output, errors = self.run_main_with_stderr(
+                    [
+                        "scan",
+                        "--kw",
+                        "cat",
+                        "--delay",
+                        "0",
+                        "--out",
+                        str(reports),
+                        "--json",
+                    ]
+                )
+                self.assertEqual(2, code)
+                self.assertEqual("", output)
+                self.assertIn("JSON serialization failed", errors)
+                self.assertNotIn("Traceback", errors)
+            self.assertEqual(sentinel, report.read_bytes())
             self.assertEqual([], list(reports.glob(".*.tmp")))
 
     def test_scan_total_query_outage_returns_two(self):
@@ -1124,7 +1281,11 @@ class MemeRadarTests(unittest.TestCase):
                 MEME_RADAR,
                 "http_json",
                 return_value={"pairs": [with_value(path, value)]},
-            ), mock.patch.object(MEME_RADAR.time, "sleep"):
+            ), mock.patch.object(
+                MEME_RADAR, "enrich", wraps=MEME_RADAR.enrich
+            ) as enrich_call, mock.patch.object(
+                MEME_RADAR.time, "sleep"
+            ):
                 code, output = self.run_main(["scan", "--kw", "bad", "--json"])
                 result = self.strict_json_loads(output)
                 self.assertEqual(2, code)
@@ -1133,6 +1294,7 @@ class MemeRadarTests(unittest.TestCase):
                 self.assertEqual([], result["sources_ok"])
                 self.assertTrue(result["sources_failed"])
                 self.assertIn("invalid schema", result["errors"][0])
+                enrich_call.assert_not_called()
 
         valid_other = copy.deepcopy(BASIC_SCAN_PAIR)
         valid_other["chainId"] = "solana"
@@ -1151,7 +1313,9 @@ class MemeRadarTests(unittest.TestCase):
 
         with mock.patch.object(
             MEME_RADAR, "http_json", side_effect=mixed_response
-        ), mock.patch.object(MEME_RADAR.time, "sleep"):
+        ), mock.patch.object(
+            MEME_RADAR, "enrich", wraps=MEME_RADAR.enrich
+        ) as enrich_call, mock.patch.object(MEME_RADAR.time, "sleep"):
             code, output = self.run_main(
                 ["scan", "--kw", "good", "bad", "--delay", "0", "--json"]
             )
@@ -1164,6 +1328,7 @@ class MemeRadarTests(unittest.TestCase):
         self.assertEqual(["DexScreener"], result["sources_ok"])
         self.assertEqual(1, len(result["sources_failed"]))
         self.assertIn("bad: invalid schema", result["errors"][0])
+        self.assertEqual(1, enrich_call.call_count)
 
     def test_scan_numeric_arguments_reject_nonfinite_and_invalid_ranges(self):
         # Catches argparse accepting values that can poison comparisons or JSON serialization.
