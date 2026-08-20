@@ -1396,6 +1396,28 @@ If verification exposes a defect, stop this task and add a new corrective task t
 
 - Modify: `tests/evals/after.md`
 
+### Corrective subtask: derive paired capture timestamps from one instant
+
+The first fresh Task 10 evaluator at `1a99448842bfc5da9202e0aeec0dcfac177cf556`
+found that `cmd_hot()` and `cmd_scan()` label UTC and Beijing values as one
+capture time while deriving them from calls separated by provider latency. The
+human scan differed by nine seconds and the JSON scan by ten seconds. Treat the
+absence of a human `数据源失败: 无` line as compliant: Task 9 requires the full
+success branch to name DexScreener and represents the empty failure set as
+`sources_failed: []`; it does not require a redundant empty human line.
+
+Before Step 1, add a deterministic failing regression that patches the clock
+so any second current-time call would differ, and require both displayed/JSON
+timestamps to derive from the single `start` instant with an exact eight-hour
+offset. Apply the smallest Python 3.9-compatible scanner change, run the focused
+and full suites plus compilation/diff gates, commit only
+`tests/test_meme_radar.py` and
+`skills/meme-radar/scripts/meme_radar.py` as
+`fix: align paired capture timestamps`, and obtain independent specification
+and code-quality approval. Then restart Steps 1–4 at the new exact hardened
+SHA; none of the evaluator or release-gate results from `1a99448` may be
+presented as final evidence.
+
 - [ ] **Step 1: Run a fresh topic evaluator at the exact hardened product SHA**
 
   After Tasks 8 and 9 pass independent review, record the exact clean product SHA and dispatch a fresh `topic-to-token` evaluator using the verbatim scenario prompt. Resolve the scanner from the concrete loaded canonical `SKILL.md` and run from an unrelated disposable CWD with no `--out` or wallet/transaction action.
