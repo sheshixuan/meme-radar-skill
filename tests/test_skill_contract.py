@@ -275,6 +275,17 @@ class SkillContractTests(unittest.TestCase):
         self.assertNotIn("$(pwd)", manual)
         self.assertNotIn("$PWD", manual)
         self.assertIn("after confirming the destination is absent", manual)
+        self.assertIn(
+            "Before any manual copy or symlink, confirm the destination is absent.",
+            manual,
+        )
+
+        copy_block = manual.split("For a copied installation", 1)[1].split(
+            "For local development", 1
+        )[0]
+        symlink_block = manual.split("For local development", 1)[1].split(
+            "The repository installer", 1
+        )[0]
 
         parents = (
             "$HOME/.agents/skills",
@@ -295,11 +306,14 @@ class SkillContractTests(unittest.TestCase):
                     'ln -s "$repo_root/skills/meme-radar" '
                     '"%s/meme-radar"' % parent
                 )
-                self.assertIn(mkdir, manual)
-                self.assertIn(copy, manual)
-                self.assertIn(symlink, manual)
-                self.assertLess(manual.index(mkdir), manual.index(copy))
-                self.assertLess(manual.index(mkdir), manual.index(symlink))
+                self.assertIn(mkdir, copy_block)
+                self.assertIn(copy, copy_block)
+                self.assertLess(copy_block.index(mkdir), copy_block.index(copy))
+                self.assertIn(mkdir, symlink_block)
+                self.assertIn(symlink, symlink_block)
+                self.assertLess(
+                    symlink_block.index(mkdir), symlink_block.index(symlink)
+                )
 
         manual_commands = re.findall(r"^(?:cp -R|ln -s) .+$", manual, re.MULTILINE)
         self.assertEqual(12, len(manual_commands))

@@ -35,6 +35,8 @@ repo_root=/absolute/path/to/meme-radar-skill
 project_root=/absolute/path/to/project
 ```
 
+Before any manual copy or symlink, confirm the destination is absent. The commands below intentionally do not merge with or replace an existing installation.
+
 For a copied installation, use the pair matching your host and scope:
 
 ```bash
